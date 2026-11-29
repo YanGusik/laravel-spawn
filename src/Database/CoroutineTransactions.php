@@ -50,6 +50,9 @@ trait CoroutineTransactions
     /** What a pooled PDO says when it has no link for the coroutine and cannot open one. */
     private const POOL_FOUND_NO_LINK = 'Failed to acquire connection from pool';
 
+    /** The MySQL client errors on which the driver drops the link: CR_SERVER_GONE_ERROR, CR_SERVER_LOST, and 4031. */
+    private const MYSQL_LINK_DROPPED = [2006, 2013, 4031];
+
     /**
      * Forced async mode — used in tests when no AsyncApplication is available.
      * In production, async mode is detected via AsyncApplication::isAsyncModeEnabled().
@@ -217,14 +220,50 @@ trait CoroutineTransactions
             throw $e;
         }
 
-        // The pool is alive and has dropped the dead link: BEGIN again makes it open another, on the
-        // handle already pinned. Reconnecting would replace the pool for every coroutine of the worker.
-        if (! $this->poolFoundNoLink($e)) {
-            $this->reconnect();
-            $this->pinTransactionHandle();
+        $pinned = $this->isAsyncMode() ? $this->coroutineState()->pinned : null;
+
+        // The pool has dropped the dead link: BEGIN again takes another one, on the handle already pinned.
+        if ($pinned !== null && $this->poolDroppedLink($pinned, $e)) {
+            $this->executeBeginTransactionStatement();
+
+            return;
         }
 
+        $this->reconnect();
+        $this->pinTransactionHandle();
+
         $this->executeBeginTransactionStatement();
+    }
+
+    /**
+     * Whether $failure is one the pool has already dealt with, so that the statement can be asked for once more on
+     * $pdo instead of reconnecting. Reconnecting replaces the pool for every coroutine of the worker, and every
+     * coroutine that met a dead link at the same moment would build a pool of its own.
+     *
+     * The driver drops a link whose session ended and hands out another on the next statement, so this holds for
+     * the errors it drops links on, read from the driver's code rather than from the message, and for the pool
+     * failing to open a link at all. Every other lost connection Laravel recognises, such as a server gone
+     * read-only after a failover, leaves the link open, and only a reconnect replaces it.
+     */
+    private function poolDroppedLink(PDO $pdo, Throwable $failure): bool
+    {
+        if (! defined('PDO::ATTR_POOL_ENABLED') || ! $pdo->getAttribute(constant('PDO::ATTR_POOL_ENABLED'))) {
+            return false;
+        }
+
+        if ($this->poolFoundNoLink($failure)) {
+            return true;
+        }
+
+        if (! $failure instanceof \PDOException) {
+            return false;
+        }
+
+        $sqlState = (string) ($failure->errorInfo[0] ?? '');
+        $driverCode = (int) ($failure->errorInfo[1] ?? 0);
+
+        // PostgreSQL's connection exceptions, class 08, on which pdo_pgsql drops the link.
+        return in_array($driverCode, self::MYSQL_LINK_DROPPED, true) || str_starts_with($sqlState, '08');
     }
 
     /**
@@ -569,11 +608,28 @@ trait CoroutineTransactions
             throw $e;
         }
 
-        // The statement never reached the server, and the pool opens a new link when asked again.
-        if ($e->getPrevious() !== null && $this->poolFoundNoLink($e->getPrevious())) {
+        $pdo = $this->isAsyncMode() ? $this->handleLastUsed() : null;
+
+        // Once, as Laravel retries: the server may have run the statement before the link broke.
+        if ($pdo !== null && $e->getPrevious() !== null && $this->poolDroppedLink($pdo, $e->getPrevious())) {
             return $this->runQueryCallback($query, $bindings, $callback);
         }
 
         return parent::handleQueryException($e, $query, $bindings, $callback);
+    }
+
+    /**
+     * The handle this coroutine's last statement ran on, once resolved; null while it is still the lazy
+     * closure, whose failure is a connect that Laravel's reconnect has to handle.
+     */
+    private function handleLastUsed(): ?PDO
+    {
+        $handle = match ($this->latestReadWriteTypeUsed()) {
+            'read' => $this->readPdo ?? $this->pdo,
+            'direct' => $this->directPdo ?? $this->pdo,
+            default => $this->coroutineState()->pinned ?? $this->pdo,
+        };
+
+        return $handle instanceof PDO ? $handle : null;
     }
 }
