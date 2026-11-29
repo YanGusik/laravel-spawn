@@ -535,6 +535,114 @@ class ConnectionStateIsolationTest extends AsyncTestCase
         $this->assertSame(['after' => 'refused', 'level' => 0], $results['a']);
     }
 
+    // ── A pool that cannot replace a dead link ───────────────────────────────
+
+    /** What a pooled PDO throws when the link it opens to replace a dead one is refused. */
+    private function acquireFailure(): \PDOException
+    {
+        return new \PDOException(
+            'SQLSTATE[HY000]: General error: Failed to acquire connection from pool',
+            0,
+            new \PDOException('SQLSTATE[HY000] [2002] Connection refused'),
+        );
+    }
+
+    private function reconnectingConnection(RecordingPdo $pdo, RecordingPdo $fresh): AsyncMySqlConnection
+    {
+        $connection = new AsyncMySqlConnection($pdo, 'test', '', ['name' => 'test']);
+        $connection->bootCompleted();
+        $connection->setReconnector(fn (Connection $connection) => $connection->setPdo($fresh));
+
+        return $connection;
+    }
+
+    public function test_a_statement_the_pool_found_no_link_for_is_retried_on_a_reconnected_handle(): void
+    {
+        $pdo = new RecordingPdo();
+        $fresh = new RecordingPdo();
+        $connection = $this->reconnectingConnection($pdo, $fresh);
+        $pdo->failNextWith = $this->acquireFailure();
+
+        $results = $this->runParallel([
+            'a' => fn () => $connection->statement('update users set name = ?', ['a']),
+        ]);
+
+        $this->assertTrue($results['a']);
+        $this->assertSame([], $pdo->log);
+        $this->assertSame(['update users set name = ?'], $fresh->log);
+    }
+
+    public function test_a_begin_the_pool_found_no_link_for_is_retried_on_a_reconnected_handle(): void
+    {
+        $pdo = new RecordingPdo();
+        $fresh = new RecordingPdo();
+        $connection = $this->reconnectingConnection($pdo, $fresh);
+        $pdo->failNextWith = $this->acquireFailure();
+
+        $this->runParallel([
+            'a' => function () use ($connection) {
+                $connection->beginTransaction();
+                $connection->commit();
+            },
+        ]);
+
+        $this->assertSame([], $pdo->log);
+        $this->assertSame(['BEGIN', 'COMMIT'], $fresh->log);
+    }
+
+    public function test_a_transaction_the_pool_found_no_link_for_is_lost(): void
+    {
+        $pdo = new RecordingPdo();
+        $connection = $this->reconnectingConnection($pdo, new RecordingPdo());
+
+        $results = $this->runParallel([
+            'a' => function () use ($connection, $pdo) {
+                $connection->beginTransaction();
+                $pdo->failNextWith = $this->acquireFailure();
+
+                try {
+                    $connection->statement('update users set name = ?', ['lost']);
+                } catch (QueryException) {
+                }
+
+                try {
+                    $connection->statement('update users set name = ?', ['after']);
+                    $after = 'ran';
+                } catch (LostConnectionException) {
+                    $after = 'refused';
+                }
+
+                $connection->rollBack();
+
+                return $after;
+            },
+        ]);
+
+        $this->assertSame('refused', $results['a']);
+    }
+
+    /** The pool says the same when it is closed or cannot hand out a link at all; only the cause it wraps tells. */
+    public function test_a_pool_failure_that_wraps_no_lost_connection_is_not_retried(): void
+    {
+        $pdo = new RecordingPdo();
+        $fresh = new RecordingPdo();
+        $connection = $this->reconnectingConnection($pdo, $fresh);
+        $pdo->failNextWith = new \PDOException('SQLSTATE[HY000]: General error: Failed to acquire connection from pool');
+
+        $results = $this->runParallel([
+            'a' => function () use ($connection) {
+                try {
+                    return $connection->statement('update users set name = ?', ['a']);
+                } catch (QueryException $e) {
+                    return $e->getPrevious()->getMessage();
+                }
+            },
+        ]);
+
+        $this->assertStringContainsString('Failed to acquire connection from pool', $results['a']);
+        $this->assertSame([], $fresh->log);
+    }
+
     // ── Outside async mode ───────────────────────────────────────────────────
 
     public function test_outside_async_mode_the_state_stays_on_the_connection(): void
@@ -564,6 +672,9 @@ class RecordingPdo extends PDO
 
     public bool $loseNextStatement = false;
 
+    /** Thrown by the next statement or BEGIN instead of running it, when set. */
+    public ?\PDOException $failNextWith = null;
+
     private bool $open = false;
 
     public function __construct()
@@ -572,6 +683,7 @@ class RecordingPdo extends PDO
 
     public function beginTransaction(): bool
     {
+        $this->failIfAsked();
         $this->log[] = 'BEGIN';
 
         return $this->open = true;
@@ -624,8 +736,20 @@ class RecordingPdo extends PDO
         };
     }
 
+    private function failIfAsked(): void
+    {
+        if ($this->failNextWith !== null) {
+            $failure = $this->failNextWith;
+            $this->failNextWith = null;
+
+            throw $failure;
+        }
+    }
+
     private function loseIfAsked(): void
     {
+        $this->failIfAsked();
+
         if ($this->loseNextStatement) {
             $this->loseNextStatement = false;
 
