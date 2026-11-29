@@ -47,6 +47,9 @@ trait CoroutineTransactions
 {
     use PerRequestConnectionState;
 
+    /** QueryException, wrapping the pool's "Failed to acquire", wrapping the driver's error. */
+    private const LOST_CONNECTION_CAUSE_DEPTH = 3;
+
     /**
      * Forced async mode — used in tests when no AsyncApplication is available.
      * In production, async mode is detected via AsyncApplication::isAsyncModeEnabled().
@@ -218,6 +221,24 @@ trait CoroutineTransactions
         $this->pinTransactionHandle();
 
         $this->executeBeginTransactionStatement();
+    }
+
+    /**
+     * Laravel's, looking through the exceptions $e wraps as well. A pooled PDO that cannot open a link
+     * to replace a dead one fails with "Failed to acquire connection from pool", and the driver's own
+     * error, such as "[2002] Connection refused", is the previous exception of that one.
+     */
+    protected function causedByLostConnection(Throwable $e)
+    {
+        for ($depth = 0; $e !== null && $depth < self::LOST_CONNECTION_CAUSE_DEPTH; $depth++) {
+            if (parent::causedByLostConnection($e)) {
+                return true;
+            }
+
+            $e = $e->getPrevious();
+        }
+
+        return false;
     }
 
     private function pinTransactionHandle(): void
