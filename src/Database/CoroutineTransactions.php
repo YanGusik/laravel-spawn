@@ -47,8 +47,8 @@ trait CoroutineTransactions
 {
     use PerRequestConnectionState;
 
-    /** QueryException, wrapping the pool's "Failed to acquire", wrapping the driver's error. */
-    private const LOST_CONNECTION_CAUSE_DEPTH = 3;
+    /** What a pooled PDO says when it has no link for the coroutine and cannot open one. */
+    private const POOL_FOUND_NO_LINK = 'Failed to acquire connection from pool';
 
     /**
      * Forced async mode — used in tests when no AsyncApplication is available.
@@ -217,28 +217,36 @@ trait CoroutineTransactions
             throw $e;
         }
 
-        $this->reconnect();
-        $this->pinTransactionHandle();
+        // The pool is alive and has dropped the dead link: BEGIN again makes it open another, on the
+        // handle already pinned. Reconnecting would replace the pool for every coroutine of the worker.
+        if (! $this->poolFoundNoLink($e)) {
+            $this->reconnect();
+            $this->pinTransactionHandle();
+        }
 
         $this->executeBeginTransactionStatement();
     }
 
     /**
-     * Laravel's, looking through the exceptions $e wraps as well. A pooled PDO that cannot open a link
-     * to replace a dead one fails with "Failed to acquire connection from pool", and the driver's own
-     * error, such as "[2002] Connection refused", is the previous exception of that one.
+     * Laravel's, and the pool's own failure when the error it wraps is one. A pooled PDO that cannot open
+     * a link to replace a dead one fails with "Failed to acquire connection from pool", and the driver's
+     * error, such as "[2002] Connection refused", is the previous exception of that one. No other
+     * exception is looked through: a cancellation carries the driver's error the same way.
      */
     protected function causedByLostConnection(Throwable $e)
     {
-        for ($depth = 0; $e !== null && $depth < self::LOST_CONNECTION_CAUSE_DEPTH; $depth++) {
-            if (parent::causedByLostConnection($e)) {
-                return true;
-            }
+        return parent::causedByLostConnection($e) || $this->poolFoundNoLink($e);
+    }
 
-            $e = $e->getPrevious();
-        }
+    /** Whether $e is the pool reporting that the link it tried to open was refused or lost. */
+    private function poolFoundNoLink(Throwable $e): bool
+    {
+        $cause = $e->getPrevious();
 
-        return false;
+        return $cause !== null
+            && $e instanceof \PDOException
+            && str_contains($e->getMessage(), self::POOL_FOUND_NO_LINK)
+            && parent::causedByLostConnection($cause);
     }
 
     private function pinTransactionHandle(): void
@@ -559,6 +567,11 @@ trait CoroutineTransactions
             $this->markLostTransaction($e->getPrevious());
 
             throw $e;
+        }
+
+        // The statement never reached the server, and the pool opens a new link when asked again.
+        if ($e->getPrevious() !== null && $this->poolFoundNoLink($e->getPrevious())) {
+            return $this->runQueryCallback($query, $bindings, $callback);
         }
 
         return parent::handleQueryException($e, $query, $bindings, $callback);
