@@ -556,7 +556,7 @@ class ConnectionStateIsolationTest extends AsyncTestCase
         return $connection;
     }
 
-    public function test_a_statement_the_pool_found_no_link_for_is_retried_on_a_reconnected_handle(): void
+    public function test_a_statement_the_pool_found_no_link_for_is_retried_on_the_same_pool(): void
     {
         $pdo = new RecordingPdo();
         $fresh = new RecordingPdo();
@@ -568,11 +568,11 @@ class ConnectionStateIsolationTest extends AsyncTestCase
         ]);
 
         $this->assertTrue($results['a']);
-        $this->assertSame([], $pdo->log);
-        $this->assertSame(['update users set name = ?'], $fresh->log);
+        $this->assertSame(['update users set name = ?'], $pdo->log);
+        $this->assertSame([], $fresh->log, 'the pool was replaced');
     }
 
-    public function test_a_begin_the_pool_found_no_link_for_is_retried_on_a_reconnected_handle(): void
+    public function test_a_begin_the_pool_found_no_link_for_is_retried_on_the_same_pool(): void
     {
         $pdo = new RecordingPdo();
         $fresh = new RecordingPdo();
@@ -586,8 +586,41 @@ class ConnectionStateIsolationTest extends AsyncTestCase
             },
         ]);
 
+        $this->assertSame(['BEGIN', 'COMMIT'], $pdo->log);
+        $this->assertSame([], $fresh->log, 'the pool was replaced');
+    }
+
+    /** A cancellation carries the driver's error as its previous exception too, and is not a lost connection. */
+    public function test_a_begin_cancelled_while_the_pool_opens_a_link_is_not_retried(): void
+    {
+        $pdo = new RecordingPdo();
+        $fresh = new RecordingPdo();
+        $connection = $this->reconnectingConnection($pdo, $fresh);
+        $pdo->failNextWith = new \Async\AsyncCancellation(
+            'Coroutine cancelled',
+            0,
+            new \PDOException(
+                'SQLSTATE[HY000] [2006] MySQL server has gone away',
+                0,
+                new \PDOException('SQLSTATE[HY000]: General error: Failed to acquire connection from pool'),
+            ),
+        );
+
+        $results = $this->runParallel([
+            'a' => function () use ($connection) {
+                try {
+                    $connection->beginTransaction();
+
+                    return 'began';
+                } catch (\Async\AsyncCancellation) {
+                    return 'cancelled';
+                }
+            },
+        ]);
+
+        $this->assertSame('cancelled', $results['a']);
         $this->assertSame([], $pdo->log);
-        $this->assertSame(['BEGIN', 'COMMIT'], $fresh->log);
+        $this->assertSame([], $fresh->log);
     }
 
     public function test_a_transaction_the_pool_found_no_link_for_is_lost(): void
@@ -673,7 +706,7 @@ class RecordingPdo extends PDO
     public bool $loseNextStatement = false;
 
     /** Thrown by the next statement or BEGIN instead of running it, when set. */
-    public ?\PDOException $failNextWith = null;
+    public ?\Throwable $failNextWith = null;
 
     private bool $open = false;
 
