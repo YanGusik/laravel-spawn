@@ -549,7 +549,7 @@ class ConnectionStateIsolationTest extends AsyncTestCase
 
     private function reconnectingConnection(RecordingPdo $pdo, RecordingPdo $fresh): AsyncMySqlConnection
     {
-        $connection = new AsyncMySqlConnection($pdo, 'test', '', ['name' => 'test']);
+        $connection = new AsyncMySqlConnection($pdo->pooled(5), 'test', '', ['name' => 'test']);
         $connection->bootCompleted();
         $connection->setReconnector(fn (Connection $connection) => $connection->setPdo($fresh));
 
@@ -676,6 +676,125 @@ class ConnectionStateIsolationTest extends AsyncTestCase
         $this->assertSame([], $fresh->log);
     }
 
+    // ── Idle links the server closed ─────────────────────────────────────────
+
+    private function pooledConnection(RecordingPdo $pdo, int $max, int &$reconnects): AsyncMySqlConnection
+    {
+        $connection = new AsyncMySqlConnection($pdo->pooled($max), 'test', '', ['name' => 'test']);
+        $connection->bootCompleted();
+        $connection->setReconnector(function (Connection $connection) use (&$reconnects) {
+            $reconnects++;
+            $connection->setPdo(new RecordingPdo());
+        });
+
+        return $connection;
+    }
+
+    public function test_a_statement_that_meets_a_dead_idle_link_runs_on_the_same_pool(): void
+    {
+        $reconnects = 0;
+        $pdo = new RecordingPdo();
+        $connection = $this->pooledConnection($pdo, 5, $reconnects);
+        $pdo->deadLinks = 1;
+
+        $results = $this->runParallel([
+            'a' => fn () => $connection->statement('update users set name = ?', ['a']),
+        ]);
+
+        $this->assertTrue($results['a']);
+        $this->assertSame(['update users set name = ?'], $pdo->log);
+        $this->assertSame(0, $reconnects, 'the pool was replaced');
+    }
+
+    public function test_a_begin_that_meets_a_dead_idle_link_runs_on_the_same_pool(): void
+    {
+        $reconnects = 0;
+        $pdo = new RecordingPdo();
+        $connection = $this->pooledConnection($pdo, 5, $reconnects);
+        $pdo->deadLinks = 1;
+
+        $this->runParallel([
+            'a' => function () use ($connection) {
+                $connection->beginTransaction();
+                $connection->commit();
+            },
+        ]);
+
+        $this->assertSame(['BEGIN', 'COMMIT'], $pdo->log);
+        $this->assertSame(0, $reconnects, 'the pool was replaced');
+    }
+
+    /** Each coroutine that loses its link asks the shared pool for another; none of them builds a pool. */
+    public function test_coroutines_that_meet_dead_idle_links_keep_the_pool(): void
+    {
+        $reconnects = 0;
+        $pdo = new RecordingPdo();
+        $connection = $this->pooledConnection($pdo, 5, $reconnects);
+
+        $requests = [];
+
+        for ($i = 0; $i < 20; $i++) {
+            $requests[$i] = function () use ($connection, $pdo, $i) {
+                $pdo->deadLinks = 1;
+
+                return $connection->statement('update users set name = ?', [$i]);
+            };
+        }
+
+        $results = $this->runParallel($requests);
+
+        $this->assertSame(array_fill(0, 20, true), $results);
+        $this->assertCount(20, $pdo->log);
+        $this->assertSame(0, $reconnects, 'the pool was replaced');
+    }
+
+    /**
+     * The statement is asked for once more, as Laravel retries, and no further: the driver reports the same error
+     * when the server ran the statement and then lost the link.
+     */
+    public function test_a_statement_is_asked_for_again_once(): void
+    {
+        $reconnects = 0;
+        $pdo = new RecordingPdo();
+        $connection = $this->pooledConnection($pdo, 5, $reconnects);
+        $pdo->deadLinks = 2;
+
+        $results = $this->runParallel([
+            'a' => function () use ($connection) {
+                try {
+                    return $connection->statement('update users set name = ?', ['a']);
+                } catch (QueryException $e) {
+                    return $e->getPrevious()->errorInfo[1];
+                }
+            },
+        ]);
+
+        $this->assertSame(2006, $results['a']);
+        $this->assertSame([], $pdo->log);
+        $this->assertSame(0, $reconnects, 'the pool was replaced');
+    }
+
+    /** A server gone read-only after a failover keeps its links open: only a reconnect reaches the new primary. */
+    public function test_a_lost_connection_the_driver_keeps_the_link_for_reconnects(): void
+    {
+        $reconnects = 0;
+        $pdo = new RecordingPdo();
+        $connection = $this->pooledConnection($pdo, 5, $reconnects);
+        $pdo->failNextWith = RecordingPdo::driverError(1290, 'The MySQL server is running with the --read-only option so it cannot execute this statement');
+
+        $this->runParallel([
+            'a' => function () use ($connection) {
+                try {
+                    $connection->statement('update users set name = ?', ['a']);
+                } catch (QueryException) {
+                }
+            },
+        ]);
+
+        $this->assertSame(1, $reconnects);
+        $this->assertSame([], $pdo->log);
+    }
+
     // ── Outside async mode ───────────────────────────────────────────────────
 
     public function test_outside_async_mode_the_state_stays_on_the_connection(): void
@@ -704,6 +823,9 @@ class RecordingPdo extends PDO
     public array $log = [];
 
     public bool $loseNextStatement = false;
+
+    /** How many of the next statements and BEGINs find their link gone, as idle links the server closed do. */
+    public int $deadLinks = 0;
 
     /** Thrown by the next statement or BEGIN instead of running it, when set. */
     public ?\Throwable $failNextWith = null;
@@ -769,14 +891,51 @@ class RecordingPdo extends PDO
         };
     }
 
+    /** @var list<\Throwable> Thrown, in order, by the next statements and BEGINs. */
+    public array $failures = [];
+
     private function failIfAsked(): void
     {
+        if ($this->failures !== []) {
+            throw array_shift($this->failures);
+        }
+
+        if ($this->deadLinks > 0) {
+            $this->deadLinks--;
+
+            throw self::driverError(2006, 'MySQL server has gone away');
+        }
+
         if ($this->failNextWith !== null) {
             $failure = $this->failNextWith;
             $this->failNextWith = null;
 
             throw $failure;
         }
+    }
+
+    /** A PDOException as pdo_mysql throws it, with the driver's code in errorInfo. */
+    public static function driverError(int $code, string $message, string $sqlState = 'HY000'): \PDOException
+    {
+        $e = new \PDOException("SQLSTATE[$sqlState]: General error: $code $message");
+        $e->errorInfo = [$sqlState, $code, $message];
+
+        return $e;
+    }
+
+    /** The pool's attributes, as a pooled PDO answers them; none unless a test sets them. */
+    public array $attributes = [];
+
+    public function getAttribute(int $attribute): mixed
+    {
+        return $this->attributes[$attribute] ?? false;
+    }
+
+    public function pooled(int $max): static
+    {
+        $this->attributes = [PDO::ATTR_POOL_ENABLED => true, PDO::ATTR_POOL_MAX => $max];
+
+        return $this;
     }
 
     private function loseIfAsked(): void
@@ -786,7 +945,7 @@ class RecordingPdo extends PDO
         if ($this->loseNextStatement) {
             $this->loseNextStatement = false;
 
-            throw new \PDOException('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away');
+            throw self::driverError(2006, 'MySQL server has gone away');
         }
     }
 }
