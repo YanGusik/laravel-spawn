@@ -64,6 +64,7 @@ class RequestParser
 
         $request = new Request($query, $post, [], $cookies, [], $server, $body);
         $request->setMethod($server['REQUEST_METHOD']);
+        JsonBody::intoRequestBag($request);
 
         return $request;
     }

@@ -197,15 +197,21 @@ class FrankenPhpServer implements ServerInterface
             parse_str($body, $postData);
         }
 
-        return Request::create(
+        // The body is passed even when empty: with null content, the json() that JsonBody
+        // reads would fall back to php://input.
+        $request = Request::create(
             uri: $server['REQUEST_URI'],
             method: $method,
             parameters: in_array($method, ['GET', 'HEAD']) ? $queryParams : $postData,
             cookies: $cookies,
             files: [],
             server: $server,
-            content: $body !== '' ? $body : null,
+            content: $body,
         );
+
+        JsonBody::intoRequestBag($request);
+
+        return $request;
     }
 
     private function sendResponse(FrankenResponse $frankenResponse, SymfonyResponse $response): void
