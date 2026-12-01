@@ -228,6 +228,13 @@ $router->get('/echo-request', fn (Illuminate\Http\Request $request) => response(
     'request_time_float' => $request->server('REQUEST_TIME_FLOAT'),
 ]));
 
+// What a JSON body reached: post() reads the request bag, method() the `_method` in it.
+$router->match(['POST', 'PUT'], '/echo-json', fn (Illuminate\Http\Request $request) => response()->json([
+    'post' => $request->post('token'),
+    'input' => $request->input('token'),
+    'method' => $request->method(),
+]));
+
 // A stream that fails before its first byte: the exception escapes the kernel, which has
 // already returned, and the server answers 500 itself (ResponseFramingE2ETest).
 $router->get('/framing/stream-fails-early', fn () => response()->stream(function () {

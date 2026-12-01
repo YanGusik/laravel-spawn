@@ -472,7 +472,7 @@ class TrueAsyncServer implements ServerInterface
             $server['HTTP_'.strtoupper(str_replace('-', '_', $name))] = $value;
         }
 
-        return new Request(
+        $converted = new Request(
             $query,
             $request->getPost(),
             [],
@@ -481,6 +481,10 @@ class TrueAsyncServer implements ServerInterface
             $server,
             $request->getBody()
         );
+
+        JsonBody::intoRequestBag($converted);
+
+        return $converted;
     }
 
     /**

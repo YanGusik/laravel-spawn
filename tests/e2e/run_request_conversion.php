@@ -182,6 +182,19 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
         return null;
     };
 
+    /** One POST with a JSON body; answers the decoded JSON response. */
+    $postJson = static function (string $target, string $json) use ($host, $port): ?array {
+        $fp = @stream_socket_client("tcp://{$host}:{$port}", $en, $es, 1);
+        if (!$fp) { return null; }
+        fwrite($fp, "POST {$target} HTTP/1.1\r\nHost: {$host}:{$port}\r\nConnection: close\r\n"
+            . "Content-Type: application/json\r\nContent-Length: " . strlen($json) . "\r\n\r\n" . $json);
+        $raw = '';
+        while (!feof($fp)) { $c = fread($fp, 8192); if ($c === false || $c === '') break; $raw .= $c; }
+        fclose($fp);
+        $pos = strpos($raw, "\r\n\r\n");
+        return $pos === false ? null : json_decode(substr($raw, $pos + 4), true);
+    };
+
     [$seen, $localPort] = $get('/echo-request', ['X-Forwarded-For: 203.0.113.9']);
 
     $check('remote address: the route answered', is_array($seen), $seen);
@@ -280,6 +293,19 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
             && ($h2['protocol'] ?? null) === 'HTTP/2.0',
         $h2
     );
+
+    // Under php-fpm Request::capture() copies a JSON body into the request bag.
+    $seen = $postJson('/echo-json', '{"token":"abc"}');
+
+    $check(
+        'json: a JSON body reaches post() as well as input()',
+        ($seen['post'] ?? null) === 'abc' && ($seen['input'] ?? null) === 'abc' && ($seen['method'] ?? null) === 'POST',
+        $seen
+    );
+
+    $seen = $postJson('/echo-json', '{"token":"abc","_method":"PUT"}');
+
+    $check('json: a `_method` field in a JSON body overrides the method', ($seen['method'] ?? null) === 'PUT', $seen);
 
     // X-Forwarded-Proto is the proxy's word; without TrustProxies it changes nothing.
     [$seen] = $get('/echo-request', ['X-Forwarded-Proto: https']);
