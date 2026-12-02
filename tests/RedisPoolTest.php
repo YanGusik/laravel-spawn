@@ -258,6 +258,80 @@ class RedisPoolTest extends AsyncTestCase
         $this->assertTrue((new \ReflectionProperty(\Spawn\Laravel\Redis\AsyncPhpRedisConnection::class, 'client'))->hasHooks());
     }
 
+    /**
+     * A link killed under a coroutine is replaced by the pool on Laravel's retry, and the
+     * connection keeps its client: a new one would be a new pool for the whole worker.
+     * Needs a pool that replaces a dead link a coroutine still holds: the fork's 0.8.3, the
+     * first that says so through Redis::TRUEASYNC_VERSION. An older one rebuilds as before.
+     */
+    public function test_a_lost_connection_is_retried_on_the_same_pool(): void
+    {
+        if (! defined('Redis::TRUEASYNC_VERSION') || version_compare(\Redis::TRUEASYNC_VERSION, '0.8.3', '<')) {
+            $this->markTestSkipped('phpredis older than the TrueAsync fork 0.8.3 rebuilds the client on a lost connection.');
+        }
+
+        if (! $this->serverIsUp()) {
+            $this->markTestSkipped('No Redis server at 127.0.0.1:6379.');
+        }
+
+        $app = $this->appWithRedis(['enabled' => true, 'min' => 0, 'max' => 4, 'mux' => 0]);
+        $manager = $app->make('redis');
+        $manager->extend('phpredis', fn () => new AsyncPhpRedisConnector([
+            'enabled' => true, 'min' => 0, 'max' => 4, 'mux' => 0,
+        ]));
+
+        $connection = $manager->connection();
+        $client = $connection->client();
+        // Without retries phpredis reports the dead link instead of reconnecting it itself.
+        $client->setOption(\Redis::OPT_MAX_RETRIES, 0);
+
+        $admin = new \Redis();
+        $admin->connect('127.0.0.1', 6379, 1.0);
+
+        $results = $this->runParallel([
+            'request' => function () use ($connection, $admin) {
+                $connection->set('spawn_pool_test:lost', 'v');
+                $id = $connection->command('client', ['id']);
+                $admin->rawCommand('CLIENT', 'KILL', 'ID', (string) $id);
+
+                return $connection->get('spawn_pool_test:lost');
+            },
+        ]);
+
+        $this->assertSame('v', $results['request']);
+        $this->assertSame($client, $connection->client(), 'the connection must keep its pooled client');
+
+        $admin->del('spawn_pool_test:lost');
+        $admin->close();
+    }
+
+    /**
+     * READONLY comes over a live link to a primary turned replica, which the pool would hand
+     * back: the client is rebuilt, so the host is resolved again.
+     */
+    public function test_readonly_still_rebuilds_the_client(): void
+    {
+        if (! defined('Redis::TRUEASYNC_VERSION') || version_compare(\Redis::TRUEASYNC_VERSION, '0.8.3', '<')) {
+            $this->markTestSkipped('phpredis older than the TrueAsync fork 0.8.3 rebuilds the client on a lost connection.');
+        }
+
+        $app = $this->appWithRedis(['enabled' => true, 'min' => 0, 'max' => 4, 'mux' => 0]);
+        $manager = $app->make('redis');
+        $manager->extend('phpredis', fn () => new AsyncPhpRedisConnector([
+            'enabled' => true, 'min' => 0, 'max' => 4, 'mux' => 0,
+        ]));
+
+        $connection = $manager->connection();
+        $client = $connection->client();
+
+        (function () {
+            $this->causedByLostConnection(new \RedisException("READONLY You can't write against a read only replica."));
+            $this->rebuildClient();
+        })->call($connection);
+
+        $this->assertNotSame($client, $connection->client());
+    }
+
     private function serverIsUp(): bool
     {
         $probe = new \Redis();
