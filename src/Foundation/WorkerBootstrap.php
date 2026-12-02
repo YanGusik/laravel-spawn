@@ -5,6 +5,7 @@ namespace Spawn\Laravel\Foundation;
 use Illuminate\Contracts\Foundation\Application;
 use Spawn\Laravel\Database\Eloquent\EloquentOverrides;
 use Spawn\Laravel\Database\PoolAttributes;
+use Spawn\Laravel\Database\PoolInitSql;
 
 /**
  * Everything a worker does between a booted application and its first request.
@@ -193,7 +194,7 @@ final class WorkerBootstrap
         $app->loadDeferredProviders();
     }
 
-        private static function configureDatabasePool(Application $app): void
+    private static function configureDatabasePool(Application $app): void
     {
         $config = $app->make('config');
         $pool   = $config->get('async.db_pool', []);
@@ -213,7 +214,10 @@ final class WorkerBootstrap
                     ."coroutines is 'file:<name>?mode=memory&cache=shared'");
             }
 
-            $config->set("database.connections.{$name}", self::withPoolOptions($connection, $poolOptions));
+            $config->set("database.connections.{$name}", self::withPoolOptions(
+                $connection,
+                $poolOptions + self::initSqlOption($app, $connection)
+            ));
         }
 
         if (! $app->bound('db')) {
@@ -233,6 +237,36 @@ final class WorkerBootstrap
                 $db->connection($name)->inheritQueryDurationHandlers($connection);
             }
         }
+    }
+
+    /**
+     * `PDO::ATTR_POOL_INIT_SQL` with the session statements Laravel's connector would run on a
+     * new connection, so every pooled connection carries them, not only the one that ran them.
+     * Empty when there are none, or the build has no such attribute.
+     *
+     * @param  array<string, mixed>  $connection  one entry of `database.connections`
+     * @return array<int, list<string>>
+     */
+    private static function initSqlOption(Application $app, array $connection): array
+    {
+        $attribute = PoolAttributes::initSql();
+
+        if ($attribute === null || ! $app->bound('db.factory')) {
+            return [];
+        }
+
+        // Computed from the top-level settings; read and write entries that set their own
+        // timezone or the like get the top-level ones on every connection but the first.
+        $statements = PoolInitSql::forConnection($app->make('db.factory'), $connection);
+
+        if ($statements === []) {
+            return [];
+        }
+
+        // The application's own init statements go first, Laravel's after them.
+        $own = $connection['options'][$attribute] ?? [];
+
+        return [$attribute => array_values(array_merge((array) $own, $statements))];
     }
 
     /**
