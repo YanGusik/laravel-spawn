@@ -21,3 +21,4 @@ CLAUDE.md
 laravel-true-async-test
 ide-stubs
 DEVLOG.md
+/tests/bench/vendor

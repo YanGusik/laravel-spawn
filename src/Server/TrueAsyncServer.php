@@ -508,10 +508,12 @@ class TrueAsyncServer implements ServerInterface
 
             try {
                 $server->stop();
+            } catch (\Cancellation) {
+                // The runtime is shutting down, and start()'s teardown finishes the stop. The usual
+                // case: in pool mode stop() waits for the workers; once they are gone, start()
+                // returns, the command exits, and the graceful shutdown cancels this coroutine
+                // while it is still queued to leave stop().
             } catch (\Throwable $e) {
-                // Pool mode (config('async.server.workers') > 1) can't be
-                // stopped from the parent yet — true-async/server#117.
-                // Nothing more to do from here until that lands upstream.
                 fwrite(STDERR, "[trueasync-server] graceful stop failed: {$e->getMessage()}\n");
             }
         });
