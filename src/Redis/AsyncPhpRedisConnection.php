@@ -111,11 +111,58 @@ class AsyncPhpRedisConnection extends PhpRedisConnection
     }
 
     /**
-     * A lost connection inside a window is the raw client's: rebuild that one and leave the
-     * configured client, which every other coroutine is using, as it is.
+     * Whether the pool replaces a dead link that a coroutine still holds. It does from the
+     * fork's 0.8.2; before that the link stayed with the coroutine and every later command of
+     * it failed with "Connection closed", so only a new client got past a lost connection.
+     * 0.8.3 is the first release that says which one it is.
+     */
+    private static function poolReplacesDeadLinks(): bool
+    {
+        return defined('Redis::TRUEASYNC_VERSION')
+            && version_compare(\Redis::TRUEASYNC_VERSION, '0.8.3', '>=');
+    }
+
+    /**
+     * Whether the error Laravel looked at last was a lost connection. Laravel asks
+     * causedByLostConnection() and then calls rebuildClient() with nothing in between that
+     * could suspend, so the answer still belongs to the calling coroutine when it is read.
+     */
+    private bool $lastErrorLostConnection = false;
+
+    protected function causedByLostConnection(Throwable $e)
+    {
+        $lost = parent::causedByLostConnection($e);
+
+        // READONLY comes over a live link to a primary turned replica: the pool would hand the
+        // same link back, so only a new client, resolving the host again, gets past it.
+        $this->lastErrorLostConnection = $lost && ! str_contains($e->getMessage(), 'READONLY');
+
+        return $lost;
+    }
+
+    /**
+     * A lost connection is the pool's to heal: the link that died was this coroutine's alone,
+     * and the pool replaces it on the coroutine's next command — Laravel's retry, for the
+     * commands it retries. A new client would build a new pool for the whole worker, and every
+     * coroutine that met the same outage would build one more. Other errors that make Laravel
+     * rebuild — READONLY after a failover, a pipelined transaction that left replies unread —
+     * and a pool too old to replace a dead link rebuild as before. Inside a window that
+     * rebuild is the raw client's: that one is replaced, and the configured client, which
+     * every other coroutine is using, is left as it is.
      */
     protected function rebuildClient()
     {
+        $client = $this->client;
+
+        if ($this->lastErrorLostConnection && self::poolReplacesDeadLinks()
+            && method_exists($client, 'getPool') && $client->getPool() !== null) {
+            $this->lastErrorLostConnection = false;
+
+            return;
+        }
+
+        $this->lastErrorLostConnection = false;
+
         if ($this->client !== $this->raw) {
             parent::rebuildClient();
 
