@@ -361,9 +361,10 @@ and `async.diagnostics` reports it.
   behaviour it guards — a `Scope::inherit()` inside a handler sharing one auth manager
   and one session with its parent — was verified by hand against a real `TrueAsyncServer`
   and needs an e2e runner to be verified automatically.
-- **Pool mode (`workers > 1`)** cannot be stopped from the parent (upstream
-  true-async/server#117), so a test would leave a process behind. The failure mode it
-  would catch is static state, which the two-applications-in-one-process test covers.
+- **Requests served in pool mode (`workers > 1`).** `SigtermE2ETest` starts a pool and
+  stops it with SIGTERM, checking the exit code and the stop message, but sends it no
+  requests. Static state shared between workers is covered by the
+  two-applications-in-one-process test instead.
 - **Whether `TrueAsyncServer` should warm the PDO pool.** `DevServer` calls
   `warmUpDatabasePool()` from inside its server coroutine, `FrankenPhpServer` documents why
   it must not — before the scheduler runs, warming hangs — and `TrueAsyncServer` calls it
