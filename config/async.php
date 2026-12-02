@@ -257,6 +257,9 @@ return [
         'backlog'       => (int) env('ASYNC_BACKLOG', 2048),
         'compression'   => (bool) env('ASYNC_COMPRESSION', true),
         'max_body_size' => (int) env('ASYNC_MAX_BODY_SIZE', 32 * 1024 * 1024),
+        // Seconds a graceful stop waits for requests in flight; the server's own default when null.
+        // A blank value counts as unset: 0 would cancel requests in flight at once.
+        'shutdown_timeout' => is_numeric(env('ASYNC_SHUTDOWN_TIMEOUT')) ? (int) env('ASYNC_SHUTDOWN_TIMEOUT') : null,
         'read_timeout'  => (int) env('ASYNC_READ_TIMEOUT', 60),
         'write_timeout' => (int) env('ASYNC_WRITE_TIMEOUT', 60),
 
@@ -332,6 +335,21 @@ return [
         |
         | 'etag' is on unless set to false. 'open_file_cache' => [entries, ttl]
         | caches open files; it is off unless given.
+        |
+        | Further mount options, each left to the server's default when absent:
+        |   'index'         => ['index.html'], or false for no index file
+        |   'dotfiles'      => 'deny' (default, 404) | 'allow' | 'ignore'
+        |                      ('ignore' passes the request on where 'on_missing'
+        |                      is 'next', as on the '/' mount, else 404)
+        |   'symlinks'      => 'reject' (default) | 'follow' | 'owner_match'
+        |   'cache_control' => 'public, max-age=31536000, immutable'
+        |   'headers'       => ['X-Content-Type-Options' => 'nosniff']
+        |                      (sent over the server's own; Content-Length and the
+        |                      other framing headers are refused)
+        |   'mime_types'    => ['wasm' => 'application/wasm']
+        | Serving /.well-known (ACME) needs 'dotfiles' => 'allow', which also
+        | serves every other dotfile under the root: hide the ones you keep there,
+        | such as '.htaccess'.
         |
         | A symlink that leads out of the root is followed only into the targets
         | of filesystems.links whose link lies under the root, as
