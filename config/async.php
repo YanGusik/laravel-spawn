@@ -313,6 +313,9 @@ return [
         | Requires true_async_server 0.14.0 for the mount at "/"; on an older
         | build it is skipped with a line on stderr.
         |
+        | 'etag' is on unless set to false. 'open_file_cache' => [entries, ttl]
+        | caches open files; it is off unless given.
+        |
         | Example of a second mount:
         |   [
         |       'prefix' => '/assets/',

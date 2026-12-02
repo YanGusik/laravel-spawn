@@ -44,16 +44,21 @@ if ($rc !== 0) {
     fwrite(STDERR, "openssl could not make a certificate\n");
     exit(1);
 }
-register_shutdown_function(static function () use ($certDir, $cert, $key): void {
+// One file behind two static mounts: `etag` left at the handler's default, and switched off.
+$staticDir = "{$certDir}/static";
+@mkdir($staticDir, 0700, true);
+file_put_contents("{$staticDir}/a.txt", 'static');
+register_shutdown_function(static function () use ($certDir, $cert, $key, $staticDir): void {
+    @unlink("{$staticDir}/a.txt"); @rmdir($staticDir);
     @unlink($cert); @unlink($key); @rmdir($certDir);
 });
 
 $exitCode = 1;
 
-$main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsPort, $client, $cert, $key, &$exitCode) {
+$main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsPort, $client, $cert, $key, $staticDir, &$exitCode) {
     $ready = new ThreadChannel(1);
 
-    spawn_thread(static function () use ($ready, $autoload, $bootstrap, $host, $port, $tlsPort, $cert, $key) {
+    spawn_thread(static function () use ($ready, $autoload, $bootstrap, $host, $port, $tlsPort, $cert, $key, $staticDir) {
         try {
             require $autoload;
 
@@ -68,6 +73,10 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
                 'workers'   => 1,
                 'tls_cert'  => $cert,
                 'tls_key'   => $key,
+                'static_handlers' => [
+                    ['prefix' => '/static-etag/', 'root' => $staticDir],
+                    ['prefix' => '/static-no-etag/', 'root' => $staticDir, 'etag' => false],
+                ],
             ]);
             $ready->send('ok');
             $server->start();
@@ -306,6 +315,32 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
     $seen = $postJson('/echo-json', '{"token":"abc","_method":"PUT"}');
 
     $check('json: a `_method` field in a JSON body overrides the method', ($seen['method'] ?? null) === 'PUT', $seen);
+
+    /** The status line and headers of one GET, lower-cased names; null if no answer. */
+    $headersOf = static function (string $target) use ($host, $port): ?array {
+        $fp = @stream_socket_client("tcp://{$host}:{$port}", $en, $es, 1);
+        if (!$fp) { return null; }
+        fwrite($fp, "GET {$target} HTTP/1.1\r\nHost: {$host}:{$port}\r\nConnection: close\r\n\r\n");
+        $raw = '';
+        while (!feof($fp)) { $c = fread($fp, 8192); if ($c === false || $c === '') break; $raw .= $c; }
+        fclose($fp);
+        $lines = explode("\r\n", explode("\r\n\r\n", $raw, 2)[0]);
+        $headers = ['status' => array_shift($lines)];
+        foreach ($lines as $line) {
+            [$name, $value] = array_pad(explode(':', $line, 2), 2, '');
+            $headers[strtolower(trim($name))] = trim($value);
+        }
+        return $headers;
+    };
+
+    // The static handler sends an ETag unless the mount's `etag` switches it off.
+    $seen = $headersOf('/static-etag/a.txt');
+
+    $check('static: a mount without `etag` sends an ETag', isset($seen['etag']) && str_contains($seen['status'], '200'), $seen);
+
+    $seen = $headersOf('/static-no-etag/a.txt');
+
+    $check('static: `etag` => false sends none', is_array($seen) && !isset($seen['etag']) && str_contains($seen['status'], '200'), $seen);
 
     // X-Forwarded-Proto is the proxy's word; without TrustProxies it changes nothing.
     [$seen] = $get('/echo-request', ['X-Forwarded-Proto: https']);

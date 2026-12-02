@@ -329,15 +329,18 @@ class TrueAsyncServer implements ServerInterface
                 $handler->enablePrecompressed(...$sh['precompressed']);
             }
 
-            if (!empty($sh['etag'])) {
-                $handler->setEtagEnabled(true);
+            // The handler sends ETags unless told otherwise, so `false` has to be passed on too;
+            // null, as from an unset env(), leaves the default.
+            if (isset($sh['etag'])) {
+                $handler->setEtagEnabled((bool) $sh['etag']);
             }
 
             if (!empty($sh['hide'])) {
                 $handler->hide(...$sh['hide']);
             }
 
-            if (isset($sh['open_file_cache'])) {
+            // [max entries, ttl seconds]; the cache is off unless given, and `false` keeps it off.
+            if (is_array($sh['open_file_cache'] ?? null)) {
                 $cache      = $sh['open_file_cache'];
                 $maxEntries = (int) ($cache[0] ?? 1024);
                 $ttl        = (int) ($cache[1] ?? 60);
