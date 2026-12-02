@@ -333,6 +333,11 @@ return [
         | 'etag' is on unless set to false. 'open_file_cache' => [entries, ttl]
         | caches open files; it is off unless given.
         |
+        | A symlink that leads out of the root is followed only into the targets
+        | of filesystems.links whose link lies under the root, as
+        | `php artisan storage:link` creates public/storage; 'symlink_targets'
+        | => [dirs] names them instead. Needs true_async_server 1.1.0.
+        |
         | Example of a second mount:
         |   [
         |       'prefix' => '/assets/',
