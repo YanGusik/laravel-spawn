@@ -33,6 +33,15 @@ final class PoolAttributes
         ];
     }
 
+    /**
+     * The attribute that carries a connection's session statements to every pooled connection,
+     * or null on a build without it (before TrueAsync 1.0.0).
+     */
+    public static function initSql(): ?int
+    {
+        return defined('PDO::ATTR_POOL_INIT_SQL') ? constant('PDO::ATTR_POOL_INIT_SQL') : null;
+    }
+
     private static function attribute(string $name): int
     {
         if (! defined("PDO::$name")) {
