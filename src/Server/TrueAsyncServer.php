@@ -127,6 +127,13 @@ class TrueAsyncServer implements ServerInterface
         RawIo::set($taRequest, $taResponse);
         RequestContext::current()->set(ScopedService::REQUEST, $request);
 
+        /* HTTPS on the request already makes its URLs https; forcing the scheme too keeps them
+         * https when a trusted proxy's X-Forwarded-Proto says http, as OCTANE_HTTPS does. The
+         * generator is the request's own, so this reaches no other request. */
+        if (!empty($this->options['https'])) {
+            app('url')->forceScheme('https');
+        }
+
         if ($telescopeEnabled) {
             \Laravel\Telescope\Telescope::startRecordingFor($request);
         }
@@ -432,9 +439,13 @@ class TrueAsyncServer implements ServerInterface
         $method = $request->getMethod();
         $query  = $request->getQuery();
 
-        // The transport, not X-Forwarded-Proto: behind a proxy, TrustProxies decides.
+        // The transport, not X-Forwarded-Proto: behind a proxy, TrustProxies decides, unless
+        // `https` says every request came over HTTPS, as OCTANE_HTTPS does for a proxy that
+        // ends TLS and cannot be trusted by address.
         // isSecure() came with true-async/server#444; an older server has no TLS flag.
-        $secure = method_exists($request, 'isSecure') && $request->isSecure();
+        $forcedHttps = !empty($this->options['https']);
+        $tls = method_exists($request, 'isSecure') && $request->isSecure();
+        $secure = $forcedHttps || $tls;
 
         $hostHeader = $request->getHeader('host') ?? '';
         $serverName = 'localhost';
@@ -445,7 +456,10 @@ class TrueAsyncServer implements ServerInterface
             [$serverName, $port] = HostHeader::split($hostHeader);
             $serverPort = $port ?? $serverPort;
         } else {
-            $serverPort = $this->listenerPorts[$secure ? 'tls' : 'plain'] ?? $serverPort;
+            // Forced HTTPS came through a proxy, whose port is not this listener's.
+            $serverPort = $forcedHttps && !$tls
+                ? $serverPort
+                : ($this->listenerPorts[$tls ? 'tls' : 'plain'] ?? $serverPort);
         }
 
         // TODO: refactoring and debug

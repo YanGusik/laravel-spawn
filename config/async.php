@@ -233,6 +233,23 @@ return [
 
         /*
         |--------------------------------------------------------------------------
+        | HTTPS Behind a Proxy
+        |--------------------------------------------------------------------------
+        |
+        | true marks every request as one that came over HTTPS: HTTPS is on, a
+        | Host without a port is on 443, and isSecure(), url(), signed URLs and
+        | secure cookies follow. For a proxy or load balancer that ends TLS and
+        | forwards plain HTTP, when TrustProxies cannot trust it by address. As
+        | OCTANE_HTTPS. It serves no TLS itself: that is a listener's 'tls'.
+        | Leave it false when any request can reach the server over plain HTTP
+        | some other way.
+        |
+        */
+
+        'https' => (bool) env('ASYNC_HTTPS', false),
+
+        /*
+        |--------------------------------------------------------------------------
         | Socket & HTTP Settings
         |--------------------------------------------------------------------------
         */
