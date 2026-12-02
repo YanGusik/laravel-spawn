@@ -10,6 +10,7 @@ use Spawn\Laravel\Contracts\ServerInterface;
 use Spawn\Laravel\Foundation\RequestContext;
 use Spawn\Laravel\Foundation\ScopedService;
 use Spawn\Laravel\Foundation\WorkerBootstrap;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use TrueAsync\HttpServer;
@@ -577,12 +578,26 @@ class TrueAsyncServer implements ServerInterface
             return;
         }
 
+        // StreamedResponse and BinaryFileResponse hold no body to return, and answer false.
+        $content = $response->getContent();
+        $declaredLength = null;
+
         foreach ($response->headers->allPreserveCaseWithoutCookies() as $name => $values) {
-            /* Only the server counts the bytes it writes: compression re-encodes the body,
-             * and a Laravel value outlives later edits to the content. HEAD has none to count,
-             * so there the value is all the client gets (RFC 9110 §9.3.2). */
+            /* A buffered body is counted by the server: compression re-encodes it, and a
+             * Laravel value outlives later edits to the content. A streamed one keeps the
+             * length it declares, as a file download does, so the client sees its size and a
+             * 206 its range; the server then frames it by length and leaves it uncompressed.
+             * HEAD has no body to count, so there the value is all the client gets
+             * (RFC 9110 §9.3.2). A value the server would refuse is dropped. */
             if (!$isHead && strcasecmp($name, 'Content-Length') === 0) {
-                continue;
+                $value = (string) ($values[0] ?? '');
+
+                // 18 digits stay inside an int64 the server reads the value into.
+                if ($content !== false || count($values) !== 1 || !ctype_digit($value) || strlen($value) > 18) {
+                    continue;
+                }
+
+                $declaredLength = (int) $value;
             }
 
             $first = true;
@@ -600,11 +615,8 @@ class TrueAsyncServer implements ServerInterface
             $taResponse->addHeader('Set-Cookie', (string) $cookie);
         }
 
-        $content = $response->getContent();
-
-        // StreamedResponse and BinaryFileResponse hold no body to return, and answer false.
         if ($content === false) {
-            $this->streamContent($taResponse, $response);
+            $this->streamContent($taResponse, $response, $declaredLength);
 
             return;
         }
@@ -616,27 +628,57 @@ class TrueAsyncServer implements ServerInterface
     /**
      * Forward a response that writes its own body to standard output.
      *
-     * Chunked framing, with the peer's backpressure reaching this coroutine. What the body is
-     * stays Symfony's: ranges, the deferred deletion of a download, the generator of a stream.
+     * Chunked framing, or framing by length when the response declares one, with the peer's
+     * backpressure reaching this coroutine. What the body is stays Symfony's: ranges, the
+     * deferred deletion of a download, the generator of a stream.
+     *
+     * A body longer than $declaredLength is cut to it, as nginx in front of php-fpm cuts it, and
+     * the cut is logged: the server would refuse the whole chunk that passes the length. A body
+     * that writes less is aborted by the server when it ends; one that writes nothing goes out
+     * as an empty body with the server's own length of 0.
      *
      * Rethrows, so the caller logs the failure and answers 500 while nothing is on the wire yet.
      * Past the first chunk the response is aborted first: the server would otherwise end it with
      * the zero-length chunk of a whole body. A peer that hangs up counts as an ordinary end.
      */
-    private function streamContent(HttpResponse $taResponse, SymfonyResponse $response): void
+    private function streamContent(HttpResponse $taResponse, SymfonyResponse $response, ?int $declaredLength): void
     {
         /* Deflate holds its output back until it has enough of it, and text compresses well
          * enough that a whole slow stream can fit inside that holdback: measured, 350 KB of
-         * CSV produced over 1.5 s arrived as one 10 KB burst at the end. A file is read as
-         * fast as the disk allows, so only the callback-driven stream pays for immediacy. */
-        if ($response instanceof StreamedResponse) {
+         * CSV produced over 1.5 s arrived as one 10 KB burst at the end. A file is no gain to
+         * compress and its ranges must not be; a declared length switches compression off by
+         * itself, and this covers a file without one. */
+        if ($response instanceof StreamedResponse || $response instanceof BinaryFileResponse) {
             $taResponse->setNoCompression();
         }
+
+        $remaining = $declaredLength;
+        $cut = false;
 
         try {
             $delivered = StreamedBody::forward(
                 $response,
-                static function (string $chunk) use ($taResponse): void {
+                static function (string $chunk) use ($taResponse, &$remaining, &$cut, $declaredLength): void {
+                    if ($remaining !== null && strlen($chunk) > $remaining) {
+                        if (! $cut) {
+                            $cut = true;
+                            fwrite(STDERR, sprintf(
+                                "[async] the response body passed its Content-Length of %d bytes; the rest is not sent\n",
+                                $declaredLength
+                            ));
+                        }
+
+                        $chunk = substr($chunk, 0, $remaining);
+                    }
+
+                    if ($chunk === '') {
+                        return;
+                    }
+
+                    if ($remaining !== null) {
+                        $remaining -= strlen($chunk);
+                    }
+
                     $taResponse->write($chunk);
                 }
             );

@@ -184,6 +184,28 @@ $router->get('/framing/download', function () {
     return response()->download($path, 'probe.bin');
 });
 
+// A text file a client may ask a range of; text would be compressed if it were let.
+$router->get('/framing/text-file', function () {
+    $path = sys_get_temp_dir() . '/spawn-framing-probe.txt';
+    $text = implode('', array_map(static fn (int $i) => sprintf("%07d\n", $i), range(0, 39999)));
+
+    if (!is_file($path) || file_get_contents($path) !== $text) {
+        file_put_contents($path, $text);
+    }
+
+    return response()->file($path, ['Content-Type' => 'text/plain']);
+});
+
+// A stream that declares its length, as Storage::download() does.
+$router->get('/framing/stream-sized', fn () => response()->stream(function () {
+    echo str_repeat('L', 100000);
+}, 200, ['Content-Length' => '100000']));
+
+// A stream that writes more than it declares: the client gets the declared bytes.
+$router->get('/framing/stream-overlong', fn () => response()->stream(function () {
+    echo str_repeat('O', 3000);
+}, 200, ['Content-Length' => '1000']));
+
 // The same for a stream, except the bytes come from a callback that echoes in bursts
 // larger than the forwarding buffer.
 $router->get('/framing/stream', fn () => response()->stream(function () {
