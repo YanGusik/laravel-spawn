@@ -211,6 +211,129 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, &$exi
             && ($overlong['headers']['content-length'] ?? null) === '1000'
     );
 
+    /**
+     * One request; answers the response once its body is complete by its own framing, and
+     * how long that took, without waiting for the connection to close.
+     *
+     * @return array{status:int,headers:array<string,string>,body:string,seconds:float}
+     */
+    $timed = static function (string $method, string $path, array $extra = [], string $version = '1.1') use ($host, $port): array {
+        $fp = @stream_socket_client("tcp://{$host}:{$port}", $en, $es, 1);
+        if (!$fp) { return ['status' => 0, 'headers' => [], 'body' => '', 'seconds' => 0.0]; }
+        $lines = implode('', array_map(static fn (string $line) => "{$line}\r\n", $extra));
+        $start = microtime(true);
+        $connection = $version === '1.0' ? 'keep-alive' : 'close';
+        fwrite($fp, "{$method} {$path} HTTP/{$version}\r\nHost: {$host}\r\nConnection: {$connection}\r\n{$lines}\r\n");
+        $raw = '';
+        $headers = null;
+        $body = null;
+        while ($body === null && !feof($fp)) {
+            $c = fread($fp, 8192);
+            if ($c === false || $c === '') { break; }
+            $raw .= $c;
+            $split = strpos($raw, "\r\n\r\n");
+            if ($split === false) { continue; }
+            $headers = [];
+            foreach (array_slice(explode("\r\n", substr($raw, 0, $split)), 1) as $line) {
+                [$name, $value] = array_pad(explode(':', $line, 2), 2, '');
+                $headers[strtolower($name)] = trim($value);
+            }
+            $rest = substr($raw, $split + 4);
+            if (isset($headers['content-length'])) {
+                if (strlen($rest) >= (int) $headers['content-length']) { $body = $rest; }
+            } elseif (str_contains(strtolower($headers['transfer-encoding'] ?? ''), 'chunked')) {
+                if (str_ends_with($rest, "0\r\n\r\n")) {
+                    $decoded = ''; $at = 0;
+                    while (($eol = strpos($rest, "\r\n", $at)) !== false) {
+                        $size = hexdec(explode(';', substr($rest, $at, $eol - $at))[0]);
+                        if ($size === 0) { break; }
+                        $decoded .= substr($rest, $eol + 2, $size);
+                        $at = $eol + 2 + $size + 2;
+                    }
+                    $body = $decoded;
+                }
+            } elseif ($method === 'HEAD' || preg_match('#^HTTP/\d\.\d (204|304)#', $raw)) {
+                $body = '';
+            }
+        }
+        $seconds = microtime(true) - $start;
+        fclose($fp);
+        return [
+            'status'  => preg_match('#^HTTP/\d\.\d (\d+)#', $raw, $m) ? (int) $m[1] : 0,
+            'headers' => $headers ?? [],
+            'body'    => $body ?? '',
+            'seconds' => $seconds,
+        ];
+    };
+
+    // terminate() takes 600 ms on these routes; the client must have its answer well before.
+    $early = $timed('GET', '/early/json');
+    $check(
+        sprintf('early: a JSON answer arrives before terminate() ends (%.3f s)', $early['seconds']),
+        $early['status'] === 200 && $early['body'] === '{"ok":true}' && $early['seconds'] < 0.3
+            && ($early['headers']['content-length'] ?? null) === '11'
+    );
+
+    $html = str_repeat('<p>hello</p>', 400);
+    $early = $timed('GET', '/early/html', ['Accept-Encoding: gzip']);
+    $check(
+        sprintf('early: a compressible answer arrives early and still compressed (%.3f s)', $early['seconds']),
+        $early['status'] === 200 && $early['seconds'] < 0.3
+            && ($early['headers']['content-encoding'] ?? null) === 'gzip'
+            && @gzdecode($early['body']) === $html
+    );
+
+    $early = $timed('GET', '/early/html');
+    $check(
+        'early: without Accept-Encoding it goes out plain, with its length',
+        $early['status'] === 200 && $early['body'] === $html && !isset($early['headers']['content-encoding'])
+            && ($early['headers']['content-length'] ?? null) === (string) strlen($html)
+    );
+
+    $early = $timed('GET', '/early/no-content');
+    $check('early: a 204 still answers, with no body', $early['status'] === 204 && $early['body'] === '');
+
+    $early = $timed('HEAD', '/early/json');
+    $check('early: HEAD still answers, with no body', $early['status'] === 200 && $early['body'] === '');
+
+    // An HTTP/1.0 client has no chunked framing: without a length its body would end only
+    // when the connection closes, after terminate().
+    $early = $timed('GET', '/early/html', [], '1.0');
+    $check(
+        sprintf('early: an HTTP/1.0 keep-alive client gets a length and its answer early (%.3f s)', $early['seconds']),
+        $early['status'] === 200 && $early['seconds'] < 0.3 && $early['body'] === $html
+            && ($early['headers']['content-length'] ?? null) === (string) strlen($html)
+    );
+
+    // Compressed, it would need a length the server does not declare for a compressed body:
+    // it keeps the buffered path, and its compression, as nginx's default upstream gets it.
+    $early = $timed('GET', '/early/html', ['Accept-Encoding: gzip'], '1.0');
+    $check(
+        'early: an HTTP/1.0 client keeps compression, with a length',
+        $early['status'] === 200 && ($early['headers']['content-encoding'] ?? null) === 'gzip'
+            && isset($early['headers']['content-length']) && @gzdecode($early['body']) === $html
+    );
+
+    $early = $timed('GET', '/early/html', ['Accept-Encoding: *']);
+    $check(
+        'early: `Accept-Encoding: *` is compressed, as the server compresses it',
+        $early['status'] === 200 && ($early['headers']['content-encoding'] ?? null) !== null
+    );
+
+    $early = $timed('GET', '/early/html', ['Accept-Encoding: gzip;q=0']);
+    $check(
+        'early: a refused coding is not expected, and the answer declares its length',
+        $early['status'] === 200 && $early['body'] === $html && !isset($early['headers']['content-encoding'])
+            && ($early['headers']['content-length'] ?? null) === (string) strlen($html)
+    );
+
+    // Above the early-send limit the body waits for terminate(), and arrives whole.
+    $early = $timed('GET', '/early/large');
+    $check(
+        sprintf('early: a large answer arrives whole after terminate() (%.3f s)', $early['seconds']),
+        $early['status'] === 200 && $early['body'] === str_repeat('L', 200000) && $early['seconds'] >= 0.5
+    );
+
     $stream = $request('GET', '/framing/stream');
     $check(
         'framing: a streamed body arrives whole, framed as chunked (' . strlen($stream['body']) . ' bytes, '
