@@ -70,7 +70,7 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, &$exi
      *         framed is 'chunked' or 'length'; body is what the framing yields, so a
      *         chunked answer is compared by its decoded bytes rather than its wire form.
      */
-    $request = static function (string $method, string $path) use ($host, $port): array {
+    $request = static function (string $method, string $path, array $extra = []) use ($host, $port): array {
         $fp = false;
         for ($i = 0; $i < 40 && !$fp; $i++) {
             $fp = @stream_socket_client("tcp://{$host}:{$port}", $en, $es, 1);
@@ -79,7 +79,8 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, &$exi
 
         if (!$fp) { return ['status' => 0, 'headers' => [], 'body' => 'CONNECT-FAIL', 'framed' => 'none']; }
 
-        fwrite($fp, "{$method} {$path} HTTP/1.1\r\nHost: {$host}\r\nConnection: close\r\n\r\n");
+        $lines = implode('', array_map(static fn (string $line) => "{$line}\r\n", $extra));
+        fwrite($fp, "{$method} {$path} HTTP/1.1\r\nHost: {$host}\r\nConnection: close\r\n{$lines}\r\n");
         $raw = '';
         while (!feof($fp)) { $c = fread($fp, 8192); if ($c === false || $c === '') break; $raw .= $c; }
         fclose($fp);
@@ -154,6 +155,60 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, &$exi
     $check(
         'framing: and keeps the disposition the application asked for',
         str_contains($download['headers']['content-disposition'] ?? '', 'probe.bin')
+    );
+
+    // A file keeps the length Symfony declared for it, instead of going out chunked.
+    $check(
+        'framing: a download keeps its Content-Length and is framed by it',
+        $download['framed'] === 'length' && ($download['headers']['content-length'] ?? null) === '300000'
+    );
+
+    $text = implode('', array_map(static fn (int $i) => sprintf("%07d\n", $i), range(0, 39999)));
+    $file = $request('GET', '/framing/text-file', ['Accept-Encoding: gzip']);
+    $check(
+        'framing: a text file is sent whole and uncompressed, with its length',
+        $file['status'] === 200 && $file['body'] === $text
+            && !isset($file['headers']['content-encoding'])
+            && ($file['headers']['content-length'] ?? null) === (string) strlen($text)
+    );
+
+    // Symfony answers the range; the 206 has to say how long the part is.
+    $range = $request('GET', '/framing/text-file', ['Range: bytes=100-199', 'Accept-Encoding: gzip']);
+    $check(
+        'framing: a range is a 206 with its Content-Length and Content-Range',
+        $range['status'] === 206 && $range['body'] === substr($text, 100, 100)
+            && ($range['headers']['content-length'] ?? null) === '100'
+            && ($range['headers']['content-range'] ?? null) === 'bytes 100-199/' . strlen($text)
+            && !isset($range['headers']['content-encoding'])
+    );
+
+    $suffix = $request('GET', '/framing/text-file', ['Range: bytes=-50']);
+    $check(
+        'framing: and so is a suffix range',
+        $suffix['status'] === 206 && $suffix['body'] === substr($text, -50)
+            && ($suffix['headers']['content-length'] ?? null) === '50'
+    );
+
+    $headFile = $request('HEAD', '/framing/text-file');
+    $check(
+        'framing: HEAD on a file has its length and no body',
+        $headFile['status'] === 200 && $headFile['body'] === ''
+            && ($headFile['headers']['content-length'] ?? null) === (string) strlen($text)
+    );
+
+    $sized = $request('GET', '/framing/stream-sized');
+    $check(
+        'framing: a stream that declares its length keeps it',
+        $sized['status'] === 200 && $sized['framed'] === 'length' && $sized['body'] === str_repeat('L', 100000)
+            && ($sized['headers']['content-length'] ?? null) === '100000'
+    );
+
+    // nginx in front of php-fpm cuts a body at its length; so does the server here.
+    $overlong = $request('GET', '/framing/stream-overlong');
+    $check(
+        'framing: a stream longer than its length is cut to it',
+        $overlong['status'] === 200 && $overlong['body'] === str_repeat('O', 1000)
+            && ($overlong['headers']['content-length'] ?? null) === '1000'
     );
 
     $stream = $request('GET', '/framing/stream');
