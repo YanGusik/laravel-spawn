@@ -19,7 +19,9 @@ use TrueAsync\HttpServerConfig;
 use TrueAsync\HttpRequest;
 use TrueAsync\HttpResponse;
 use TrueAsync\StaticHandler;
+use TrueAsync\StaticDotfiles;
 use TrueAsync\StaticOnMissing;
+use TrueAsync\StaticSymlinks;
 use Illuminate\Http\Request;
 use function Async\spawn;
 
@@ -268,6 +270,10 @@ class TrueAsyncServer implements ServerInterface
             $config->setMaxInflightRequests((int) $this->options['max_inflight_requests']);
         }
 
+        if (($this->options['shutdown_timeout'] ?? null) !== null) {
+            $config->setShutdownTimeout((int) $this->options['shutdown_timeout']);
+        }
+
         if (($this->options['backpressure_target_ms'] ?? null) !== null) {
             $config->setBackpressureTargetMs((int) $this->options['backpressure_target_ms']);
         }
@@ -336,6 +342,101 @@ class TrueAsyncServer implements ServerInterface
         ));
 
         return false;
+    }
+
+    /**
+     * The mount options that map one to one onto the handler's setters. An option left out
+     * keeps the server's default; a value the server refuses fails the start, as a bad root
+     * does, rather than serving with a setting other than the one written.
+     *
+     * @param  array<string, mixed>  $sh  one entry of `static_handlers`
+     *
+     * @throws \InvalidArgumentException when `dotfiles` or `symlinks` names no policy
+     */
+    private function applyStaticOptions(StaticHandler $handler, array $sh): void
+    {
+        if (isset($sh['index'])) {
+            $sh['index'] === false
+                ? $handler->disableIndex()
+                : $handler->setIndexFiles(...(array) $sh['index']);
+        }
+
+        if (isset($sh['dotfiles'])) {
+            $handler->setDotfilePolicy(self::staticPolicy(StaticDotfiles::class, 'dotfiles', $sh['dotfiles']));
+        }
+
+        if (isset($sh['symlinks'])) {
+            $handler->setSymlinkPolicy(self::staticPolicy(StaticSymlinks::class, 'symlinks', $sh['symlinks']));
+        }
+
+        if (isset($sh['cache_control'])) {
+            $handler->setCacheControl((string) $sh['cache_control']);
+        }
+
+        foreach (self::staticMap('headers', $sh['headers'] ?? []) as $name => $value) {
+            /* The server sets these headers last, over its own: a length or framing header
+             * written here would describe a body other than the one sent. */
+            if (in_array(strtolower($name), self::FRAMING_HEADERS, true)) {
+                throw new \InvalidArgumentException("async: static mount option 'headers' must not set {$name}: the server frames the file itself");
+            }
+
+            $handler->setHeader($name, (string) $value);
+        }
+
+        foreach (self::staticMap('mime_types', $sh['mime_types'] ?? []) as $extension => $type) {
+            $handler->setMimeType(ltrim($extension, '.'), (string) $type);
+        }
+    }
+
+    private const FRAMING_HEADERS = ['content-length', 'transfer-encoding', 'content-range', 'connection'];
+
+    /**
+     * A name => value option, refused when written as a list: `['X-A: b']` would set a header
+     * named `0`.
+     *
+     * @return array<string, mixed>
+     *
+     * @throws \InvalidArgumentException when a key is not a name
+     */
+    private static function staticMap(string $option, mixed $value): array
+    {
+        foreach ((array) $value as $key => $_) {
+            if (!is_string($key)) {
+                throw new \InvalidArgumentException("async: static mount option '{$option}' must map names to values, not be a list");
+            }
+        }
+
+        return (array) $value;
+    }
+
+    /**
+     * The case of a policy enum a config value names, in any letter case: `allow`, `ALLOW`.
+     *
+     * @template T of \UnitEnum
+     *
+     * @param  class-string<T>  $enum
+     * @return T
+     *
+     * @throws \InvalidArgumentException when the value names no case
+     */
+    private static function staticPolicy(string $enum, string $option, mixed $value): \UnitEnum
+    {
+        if ($value instanceof $enum) {
+            return $value;
+        }
+
+        $given = is_scalar($value) ? (string) $value : get_debug_type($value);
+        $name = strtoupper($given);
+
+        foreach ($enum::cases() as $case) {
+            if ($case->name === $name) {
+                return $case;
+            }
+        }
+
+        $known = strtolower(implode(', ', array_map(static fn (\UnitEnum $c) => $c->name, $enum::cases())));
+
+        throw new \InvalidArgumentException("async: static mount option '{$option}' must be one of {$known}, got '{$given}'");
     }
 
     /**
@@ -448,6 +549,7 @@ class TrueAsyncServer implements ServerInterface
                 $handler->hide(...$sh['hide']);
             }
 
+            $this->applyStaticOptions($handler, $sh);
             $this->allowSymlinkTargets($handler, $root, $sh['symlink_targets'] ?? null);
 
             // [max entries, ttl seconds]; the cache is off unless given, and `false` keeps it off.

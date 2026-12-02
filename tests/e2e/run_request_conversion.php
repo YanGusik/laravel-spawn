@@ -52,11 +52,18 @@ file_put_contents("{$staticDir}/a.txt", 'static');
 // once declared in filesystems.links and once not.
 foreach (['linked', 'unlinked', 'store'] as $dir) { @mkdir("{$staticDir}/{$dir}", 0700, true); }
 file_put_contents("{$staticDir}/store/up.txt", 'uploaded');
+// A mount with every setter-backed option set.
+@mkdir("{$staticDir}/opts/.well-known", 0700, true);
+file_put_contents("{$staticDir}/opts/.well-known/acme.txt", 'token');
+file_put_contents("{$staticDir}/opts/data.spawn", 'data');
+file_put_contents("{$staticDir}/opts/home.html", 'home');
 @symlink("{$staticDir}/store", "{$staticDir}/linked/storage");
 @symlink("{$staticDir}/store", "{$staticDir}/unlinked/storage");
 register_shutdown_function(static function () use ($certDir, $cert, $key, $staticDir): void {
     @unlink("{$staticDir}/linked/storage"); @unlink("{$staticDir}/unlinked/storage");
     @unlink("{$staticDir}/store/up.txt");
+    foreach (['.well-known/acme.txt', 'data.spawn', 'home.html'] as $f) { @unlink("{$staticDir}/opts/{$f}"); }
+    @rmdir("{$staticDir}/opts/.well-known"); @rmdir("{$staticDir}/opts");
     foreach (['linked', 'unlinked', 'store'] as $dir) { @rmdir("{$staticDir}/{$dir}"); }
     @unlink("{$staticDir}/a.txt"); @rmdir($staticDir);
     @unlink($cert); @unlink($key); @rmdir($certDir);
@@ -88,6 +95,12 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
                     ['prefix' => '/static-no-etag/', 'root' => $staticDir, 'etag' => false],
                     ['prefix' => '/linked/', 'root' => "{$staticDir}/linked", 'on_missing' => 'next'],
                     ['prefix' => '/unlinked/', 'root' => "{$staticDir}/unlinked", 'on_missing' => 'next'],
+                    [
+                        'prefix' => '/opts/', 'root' => "{$staticDir}/opts",
+                        'index' => ['home.html'], 'dotfiles' => 'allow',
+                        'cache_control' => 'public, max-age=60', 'headers' => ['X-Mount' => 'opts'],
+                        'mime_types' => ['.spawn' => 'application/x-spawn'],
+                    ],
                 ],
             ]);
             $ready->send('ok');
@@ -353,6 +366,21 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
     $seen = $headersOf('/static-no-etag/a.txt');
 
     $check('static: `etag` => false sends none', is_array($seen) && !isset($seen['etag']) && str_contains($seen['status'], '200'), $seen);
+
+    // The mount options reach the handler.
+    $seen = $headersOf('/opts/.well-known/acme.txt');
+    $check('static: dotfiles => allow serves /.well-known', is_array($seen) && str_contains($seen['status'], '200'), $seen);
+    $check(
+        'static: cache_control and headers are sent',
+        ($seen['cache-control'] ?? null) === 'public, max-age=60' && ($seen['x-mount'] ?? null) === 'opts',
+        $seen
+    );
+
+    $seen = $headersOf('/opts/data.spawn');
+    $check('static: mime_types sets the Content-Type', str_starts_with($seen['content-type'] ?? '', 'application/x-spawn'), $seen);
+
+    $seen = $headersOf('/opts/');
+    $check('static: index names the directory file', is_array($seen) && str_contains($seen['status'], '200') && ($seen['content-length'] ?? null) === '4', $seen);
 
     // storage:link: a link the application declared in filesystems.links is followed out of
     // the root; one it did not declare is not. Needs StaticHandler::setSymlinkTargets().
