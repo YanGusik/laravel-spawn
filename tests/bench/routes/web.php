@@ -184,6 +184,16 @@ $router->get('/framing/download', function () {
     return response()->download($path, 'probe.bin');
 });
 
+// Buffered answers behind a 600 ms terminate(): the client has the body before it runs.
+$router->get('/early/json', fn () => response()->json(['ok' => true]))
+    ->middleware(\Bench\Http\SlowTerminate::class);
+$router->get('/early/html', fn () => response(str_repeat('<p>hello</p>', 400), 200, ['Content-Type' => 'text/html']))
+    ->middleware(\Bench\Http\SlowTerminate::class);
+$router->get('/early/no-content', fn () => response()->noContent())
+    ->middleware(\Bench\Http\SlowTerminate::class);
+$router->get('/early/large', fn () => response(str_repeat('L', 200000), 200, ['Content-Type' => 'application/octet-stream']))
+    ->middleware(\Bench\Http\SlowTerminate::class);
+
 // A text file a client may ask a range of; text would be compressed if it were let.
 $router->get('/framing/text-file', function () {
     $path = sys_get_temp_dir() . '/spawn-framing-probe.txt';

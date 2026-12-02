@@ -33,6 +33,18 @@ class TrueAsyncServer implements ServerInterface
      */
     private array $listenerPorts = ['plain' => null, 'tls' => null];
 
+    /**
+     * The largest buffered body sent before terminate(). An HTTP/2 stream queues up to
+     * 256 KiB, so there write() does not wait on the client. HTTP/1 has no queue of its own:
+     * a body larger than the socket takes at once waits a few round trips on a new or distant
+     * connection, and terminate() with it. The cap keeps that wait to what a page or an API
+     * answer costs.
+     */
+    private const EARLY_SEND_MAX_BYTES = 131072;
+
+    /** @var array{0: int, 1: list<string>}|null  the server's compression minimum size and types */
+    private ?array $compressionDefaults = null;
+
     public function __construct(private $autoloadPath, private $bootstrapPath, private readonly array $options = [])
     {
     }
@@ -137,7 +149,12 @@ class TrueAsyncServer implements ServerInterface
             $laravelResponse = $kernel->handle($request);
 
             try {
-                $this->sendResponse($taResponse, $laravelResponse, $taRequest->getMethod() === 'HEAD');
+                $this->sendResponse(
+                    $taResponse,
+                    $laravelResponse,
+                    $taRequest->getMethod() === 'HEAD',
+                    $taRequest
+                );
             } finally {
                 /* An aborted response still owes the session its write and the
                  * terminable middleware its run, and a failure of either must not
@@ -559,9 +576,10 @@ class TrueAsyncServer implements ServerInterface
     }
 
     /**
-     * @param bool $isHead wire method, not Symfony's: middleware may rewrite the latter
+     * @param  bool  $isHead  wire method, not Symfony's: middleware may rewrite the latter
+     * @param  HttpRequest  $taRequest  the request answered
      */
-    private function sendResponse(HttpResponse $taResponse, SymfonyResponse $response, bool $isHead): void
+    private function sendResponse(HttpResponse $taResponse, SymfonyResponse $response, bool $isHead, HttpRequest $taRequest): void
     {
         // Already streamed and closed directly (Sse::end(), or any other code
         // that wrote to trueasync_response() itself) — nothing left to send.
@@ -621,8 +639,126 @@ class TrueAsyncServer implements ServerInterface
             return;
         }
 
+        if ($this->sendsNow($response, $content, $isHead, $taRequest)) {
+            $this->sendNow($taResponse, $response, $content, $taRequest);
+
+            return;
+        }
+
         $taResponse->setBody($content);
         $taResponse->end();
+    }
+
+    /**
+     * Whether a buffered body goes out before the handler returns, ahead of terminate().
+     *
+     * A body set with setBody() leaves only once the handler returns, after terminate(), the
+     * Sentry flush and every terminating callback, all of which the client waits through. One
+     * written with write() leaves at once, as fastcgi_finish_request() lets it under php-fpm.
+     *
+     * HEAD and the statuses that carry no body keep the buffered path: write() refuses them.
+     * So does an empty body, which end() alone cannot send early. A body above
+     * EARLY_SEND_MAX_BYTES does too, and a body the server would compress for an HTTP/1.0
+     * client, nginx's default to its upstreams: without chunked framing it needs a length,
+     * and a declared length would cost it the compression it gets on the buffered path: write() waits for a slow client to take
+     * it, and the request's coroutine, its pooled connections and its in-flight slot would
+     * wait with it.
+     */
+    private function sendsNow(SymfonyResponse $response, string $content, bool $isHead, HttpRequest $taRequest): bool
+    {
+        if ($isHead || $content === '' || strlen($content) > self::EARLY_SEND_MAX_BYTES) {
+            return false;
+        }
+
+        $status = $response->getStatusCode();
+
+        if ($status < 200 || in_array($status, [204, 205, 304], true)) {
+            return false;
+        }
+
+        return $taRequest->getHttpVersion() !== '1.0' || ! $this->wouldCompress($response, strlen($content), $taRequest);
+    }
+
+    /**
+     * Write a buffered body and end the response, so the client has it while terminate() runs.
+     *
+     * A body the server would compress is written without a length: declared, a length
+     * switches compression off. The server's choice is mirrored from its defaults, which this
+     * package does not change: compression on, a body of at least the minimum size, a type
+     * on the list, a client that accepts an encoding the server has, no Range. Any other
+     * body declares its length and goes out unchunked; where the mirror says compress and
+     * the server does not, the body goes out chunked and plain. An HTTP/1.0 client always
+     * gets the length: without one its body could only end by closing the connection, and
+     * sendsNow() keeps one whose body would be compressed on the buffered path.
+     *
+     * A client already gone is an ordinary end. Any other failure before the headers left is
+     * rethrown, for the caller to answer 500.
+     */
+    private function sendNow(HttpResponse $taResponse, SymfonyResponse $response, string $content, HttpRequest $taRequest): void
+    {
+        if ($taRequest->getHttpVersion() === '1.0' || ! $this->wouldCompress($response, strlen($content), $taRequest)) {
+            $taResponse->setHeader('Content-Length', (string) strlen($content));
+        }
+
+        try {
+            $taResponse->write($content);
+            $taResponse->end();
+        } catch (\Throwable $e) {
+            if (! $taResponse->isHeadersSent()) {
+                throw $e;
+            }
+
+            if (method_exists($taResponse, 'abort') && ! $taResponse->isEnded()) {
+                $taResponse->abort();
+            }
+        }
+    }
+
+    private function wouldCompress(SymfonyResponse $response, int $length, HttpRequest $taRequest): bool
+    {
+        if (! ($this->options['compression'] ?? true) || $response->headers->has('Content-Encoding')
+            || $taRequest->hasHeader('range')) {
+            return false;
+        }
+
+        $this->compressionDefaults ??= (static function (): array {
+            $config = new HttpServerConfig();
+
+            return [$config->getCompressionMinSize(), $config->getCompressionMimeTypes()];
+        })();
+
+        [$minSize, $types] = $this->compressionDefaults;
+        $mediaType = strtolower(trim(explode(';', (string) $response->headers->get('Content-Type', ''))[0]));
+
+        return $length >= $minSize
+            && in_array($mediaType, $types, true)
+            && self::acceptsAnEncoding($taRequest->getHeader('accept-encoding') ?? '');
+    }
+
+    /** Whether Accept-Encoding offers a coding the server has, or `*`, with a q above 0. */
+    private static function acceptsAnEncoding(string $header): bool
+    {
+        foreach (explode(',', $header) as $offer) {
+            $parts = array_map('trim', explode(';', $offer));
+            $coding = strtolower(array_shift($parts));
+
+            if (! in_array($coding, ['gzip', 'x-gzip', 'br', 'zstd', '*'], true)) {
+                continue;
+            }
+
+            $q = 1.0;
+            foreach ($parts as $param) {
+                if (preg_match('/^q\s*=\s*([0-9.]+)$/i', $param, $m) === 1) {
+                    $q = (float) $m[1];
+                }
+            }
+
+            if ($q > 0) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
