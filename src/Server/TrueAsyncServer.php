@@ -338,6 +338,90 @@ class TrueAsyncServer implements ServerInterface
         return false;
     }
 
+    /**
+     * Let the mount follow the symlinks the application publishes under its root.
+     *
+     * The server refuses a symlink that resolves outside the root, so the file behind
+     * `php artisan storage:link` — public/storage pointing at storage/app/public — would be a
+     * 404. The targets are the mount's `symlink_targets` when it names them, or else the
+     * links of `filesystems.links` that live under this root, as `storage:link` creates them:
+     * only what the application declared is reachable, nothing a stray link points at.
+     *
+     * Skipped on a server without StaticHandler::setSymlinkTargets() (true_async_server
+     * before 1.1.0); a target the server refuses is named on stderr and left out.
+     *
+     * @param  mixed  $configured  the mount's `symlink_targets`, a list of directories; null
+     *   to read `filesystems.links`
+     */
+    private function allowSymlinkTargets(StaticHandler $handler, string $root, mixed $configured): void
+    {
+        if ($configured !== null && !is_array($configured)) {
+            fwrite(STDERR, "async: the static mount at {$root} ignores 'symlink_targets': it is not a list of directories\n");
+
+            return;
+        }
+
+        if (!method_exists($handler, 'setSymlinkTargets')) {
+            if ($configured !== null) {
+                fwrite(STDERR, "async: the static mount at {$root} ignores 'symlink_targets': it needs true_async_server 1.1.0\n");
+            }
+
+            return;
+        }
+
+        $targets = $configured ?? $this->linkedTargetsUnder($root);
+        $accepted = [];
+
+        foreach ($targets as $target) {
+            try {
+                (new StaticHandler('/', $root))->setSymlinkTargets($target);
+                $accepted[] = $target;
+            } catch (\Throwable $e) {
+                fwrite(STDERR, "async: the static mount at {$root} does not follow links into {$target}: {$e->getMessage()}\n");
+            }
+        }
+
+        if ($accepted !== []) {
+            $handler->setSymlinkTargets(...$accepted);
+        }
+    }
+
+    /**
+     * The existing targets of `filesystems.links` whose link lies under $root.
+     *
+     * @return list<string>
+     */
+    private function linkedTargetsUnder(string $root): array
+    {
+        if (!function_exists('app') || !app()->bound('config')) {
+            return [];
+        }
+
+        // Compared resolved, so a root and a link spelled through different symlinks still meet;
+        // the link's directory is resolved, not the link, which would lead to its target.
+        $resolvedRoot = realpath($root);
+        $targets = [];
+
+        if ($resolvedRoot === false) {
+            return [];
+        }
+
+        foreach ((array) app('config')->get('filesystems.links', []) as $link => $target) {
+            if (!is_string($link) || !is_string($target) || !is_dir($target)) {
+                continue;
+            }
+
+            $linkDirectory = realpath(dirname($link));
+
+            if ($linkDirectory !== false
+                && ($linkDirectory === $resolvedRoot || str_starts_with($linkDirectory, $resolvedRoot.'/'))) {
+                $targets[] = $target;
+            }
+        }
+
+        return $targets;
+    }
+
     private function registerStaticHandlers(HttpServer $server): void
     {
         foreach ($this->options['static_handlers'] ?? [] as $sh) {
@@ -363,6 +447,8 @@ class TrueAsyncServer implements ServerInterface
             if (!empty($sh['hide'])) {
                 $handler->hide(...$sh['hide']);
             }
+
+            $this->allowSymlinkTargets($handler, $root, $sh['symlink_targets'] ?? null);
 
             // [max entries, ttl seconds]; the cache is off unless given, and `false` keeps it off.
             if (is_array($sh['open_file_cache'] ?? null)) {

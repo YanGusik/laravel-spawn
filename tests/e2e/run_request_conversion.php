@@ -48,7 +48,16 @@ if ($rc !== 0) {
 $staticDir = "{$certDir}/static";
 @mkdir($staticDir, 0700, true);
 file_put_contents("{$staticDir}/a.txt", 'static');
+// The layout of `php artisan storage:link`: a document root whose `storage` links outside it,
+// once declared in filesystems.links and once not.
+foreach (['linked', 'unlinked', 'store'] as $dir) { @mkdir("{$staticDir}/{$dir}", 0700, true); }
+file_put_contents("{$staticDir}/store/up.txt", 'uploaded');
+@symlink("{$staticDir}/store", "{$staticDir}/linked/storage");
+@symlink("{$staticDir}/store", "{$staticDir}/unlinked/storage");
 register_shutdown_function(static function () use ($certDir, $cert, $key, $staticDir): void {
+    @unlink("{$staticDir}/linked/storage"); @unlink("{$staticDir}/unlinked/storage");
+    @unlink("{$staticDir}/store/up.txt");
+    foreach (['linked', 'unlinked', 'store'] as $dir) { @rmdir("{$staticDir}/{$dir}"); }
     @unlink("{$staticDir}/a.txt"); @rmdir($staticDir);
     @unlink($cert); @unlink($key); @rmdir($certDir);
 });
@@ -64,6 +73,7 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
 
             $app = require $bootstrap;
             $app->make(\Illuminate\Contracts\Http\Kernel::class)->bootstrap();
+            $app['config']->set('filesystems.links', ["{$staticDir}/linked/storage" => "{$staticDir}/store"]);
 
             $server = new TrueAsyncServer($autoload, $bootstrap, [
                 'listeners' => [
@@ -76,6 +86,8 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
                 'static_handlers' => [
                     ['prefix' => '/static-etag/', 'root' => $staticDir],
                     ['prefix' => '/static-no-etag/', 'root' => $staticDir, 'etag' => false],
+                    ['prefix' => '/linked/', 'root' => "{$staticDir}/linked", 'on_missing' => 'next'],
+                    ['prefix' => '/unlinked/', 'root' => "{$staticDir}/unlinked", 'on_missing' => 'next'],
                 ],
             ]);
             $ready->send('ok');
@@ -341,6 +353,18 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
     $seen = $headersOf('/static-no-etag/a.txt');
 
     $check('static: `etag` => false sends none', is_array($seen) && !isset($seen['etag']) && str_contains($seen['status'], '200'), $seen);
+
+    // storage:link: a link the application declared in filesystems.links is followed out of
+    // the root; one it did not declare is not. Needs StaticHandler::setSymlinkTargets().
+    if (method_exists(\TrueAsync\StaticHandler::class, 'setSymlinkTargets')) {
+        $seen = $headersOf('/linked/storage/up.txt');
+        $check('static: a file behind a declared storage link is served', is_array($seen) && str_contains($seen['status'], '200'), $seen);
+
+        $seen = $headersOf('/unlinked/storage/up.txt');
+        $check('static: a link nobody declared is not followed', is_array($seen) && str_contains($seen['status'], '404'), $seen);
+    } else {
+        echo "SKIP — static: storage links, the server has no StaticHandler::setSymlinkTargets()\n";
+    }
 
     // X-Forwarded-Proto is the proxy's word; without TrustProxies it changes nothing.
     [$seen] = $get('/echo-request', ['X-Forwarded-Proto: https']);
