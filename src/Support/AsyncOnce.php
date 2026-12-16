@@ -91,7 +91,7 @@ final class AsyncOnce extends Once
      * @param  array<int, WeakReference<object>>  $references
      * @param  array<int, object>  $objects
      */
-    private function usesSameObjects(array $references, array $objects): bool
+    protected function usesSameObjects(array $references, array $objects)
     {
         foreach ($objects as $key => $object) {
             if ($references[$key]->get() !== $object) {
