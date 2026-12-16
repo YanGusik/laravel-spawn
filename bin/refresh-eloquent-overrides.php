@@ -73,7 +73,7 @@ function staticUses(string $property): int
  * The Laravel file with the edits applied, or null when one no longer matches; the mismatch is
  * then printed and kept in $failures.
  *
- * @param  list<array{0: string, 1: string}>  $replacements
+ * @param  list<array{0: string|list<string>, 1: string}>  $replacements
  * @param  array<string, int>  $uses  static property => how many times Eloquent reaches it
  */
 function rewrite(string $source, array $replacements, string $what, array $uses = []): ?string
@@ -90,6 +90,17 @@ function rewrite(string $source, array $replacements, string $what, array $uses 
     }
 
     foreach ($replacements as [$from, $to]) {
+        if (is_array($from)) {
+            $from = array_values(array_filter($from, static fn (string $candidate): bool => substr_count($source, $candidate) === 1));
+            if (count($from) !== 1) {
+                $failures[$what] = 'a replaced fragment no longer appears exactly once';
+                fwrite(STDERR, "$what: none of the known variants appears exactly once, redo the edit by hand\n");
+
+                return null;
+            }
+            $from = $from[0];
+        }
+
         if (substr_count($source, $from) !== 1) {
             $failures[$what] = 'a replaced fragment no longer appears exactly once';
             fwrite(STDERR, "$what: this no longer appears exactly once, redo the edit by hand:\n\n$from\n");
@@ -395,7 +406,10 @@ PHP,
 PHP,
     ],
     [
-        'return array_any(static::$ignoreTimestampsOn, fn ($ignoredClass) => $class === $ignoredClass || is_subclass_of($class, $ignoredClass));',
+        [
+            'return array_any(static::$ignoreTimestampsOn, fn ($ignoredClass) => $class === $ignoredClass || is_subclass_of($class, $ignoredClass));',
+            'return array_any(static::$ignoreTimestampsOn, fn ($ignoredClass): bool => $class === $ignoredClass || is_subclass_of($class, $ignoredClass));',
+        ],
         'return IgnoredClassesWindow::ignores(IgnoredClassesWindow::TIMESTAMPS, $class, static::$ignoreTimestampsOn);',
     ],
 ], 'HasTimestamps', ['ignoreTimestampsOn' => 5]);
@@ -441,7 +455,10 @@ PHP,
 PHP,
     ],
     [
-        'return array_any(static::$ignoreOnTouch, fn ($ignoredClass) => $class === $ignoredClass || is_subclass_of($class, $ignoredClass));',
+        [
+            'return array_any(static::$ignoreOnTouch, fn ($ignoredClass) => $class === $ignoredClass || is_subclass_of($class, $ignoredClass));',
+            'return array_any(static::$ignoreOnTouch, fn ($ignoredClass): bool => $class === $ignoredClass || is_subclass_of($class, $ignoredClass));',
+        ],
         'return IgnoredClassesWindow::ignores(IgnoredClassesWindow::TOUCH, $class, static::$ignoreOnTouch);',
     ],
     [
