@@ -440,6 +440,10 @@ trait CoroutineTransactions
 
         $this->setTransactionLevel(max(0, $this->transactionLevel() - 1));
 
+        $this->transactionsManager?->rollback(
+            $this->getName(), $this->transactionLevel()
+        );
+
         if ($this->causedByConcurrencyError($e) && $currentAttempt < $maxAttempts) {
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();
@@ -452,6 +456,17 @@ trait CoroutineTransactions
             $this->setTransactionLevel(0);
         }
 
+        /* Laravel drops its PDO reference on a lost link; the handle is shared here, so roll
+         * back what is still open and let the pool drop the link. The counter is already at
+         * zero, and the request sweep no longer sees this transaction. */
+        try {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        } catch (\Throwable) {
+            // The failed commit is the exception the caller needs to see.
+        }
+
         throw $e;
     }
 
@@ -459,6 +474,12 @@ trait CoroutineTransactions
     {
         if ($this->causedByConcurrencyError($e) &&
             $this->transactionLevel() > 1) {
+            try {
+                $this->performRollBack($this->transactionLevel() - 1);
+            } catch (\Throwable) {
+                // The deadlock is the failure being reported.
+            }
+
             $this->setTransactionLevel($this->transactionLevel() - 1);
 
             $this->transactionsManager?->rollback(

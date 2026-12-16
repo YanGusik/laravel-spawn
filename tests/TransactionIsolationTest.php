@@ -81,6 +81,68 @@ class TransactionIsolationTest extends AsyncTestCase
     }
 
     /**
+     * A PDO whose commit() throws a given failure once and leaves the transaction open,
+     * as a pooled handle does when the server drops the link during COMMIT.
+     */
+    private function makeFailingCommitPdo(?\Throwable $commitFailure = null): \PDO
+    {
+        return new class($commitFailure) extends \PDO {
+            public array $log = [];
+
+            public bool $open = false;
+
+            public ?\Throwable $commitFailure;
+
+            public function __construct(?\Throwable $commitFailure)
+            {
+                // no-op, don't connect
+                $this->commitFailure = $commitFailure;
+            }
+
+            public function beginTransaction(): bool
+            {
+                if ($this->open) {
+                    throw new \PDOException('There is already an active transaction');
+                }
+
+                $this->log[] = 'BEGIN';
+                $this->open = true;
+                return true;
+            }
+
+            public function commit(): bool
+            {
+                $this->log[] = 'COMMIT';
+
+                if ($this->commitFailure !== null) {
+                    $failure = $this->commitFailure;
+                    $this->commitFailure = null;
+                    throw $failure;
+                }
+
+                $this->open = false;
+                return true;
+            }
+
+            public function inTransaction(): bool
+            {
+                return $this->open;
+            }
+
+            public function rollBack(): bool
+            {
+                if (!$this->open) {
+                    throw new \PDOException('There is no active transaction');
+                }
+
+                $this->log[] = 'ROLLBACK';
+                $this->open = false;
+                return true;
+            }
+        };
+    }
+
+    /**
      * A PDO whose prepare() reports a dropped server connection. Transaction control
      * still succeeds, so a test can open a transaction and then lose the link inside it.
      */
@@ -919,5 +981,132 @@ class TransactionIsolationTest extends AsyncTestCase
         });
 
         $this->assertSame(['outer'], $fired);
+    }
+
+    /**
+     * A commit that fails on a lost link must leave the coroutine at level zero and
+     * roll back the still-open handle: the sweep only rolls back levels above zero.
+     */
+    public function test_a_lost_commit_rolls_back_the_handle_and_clears_the_level(): void
+    {
+        $pdo = $this->makeFailingCommitPdo(
+            new \PDOException('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away')
+        );
+        $conn = $this->makeMockConnection(AsyncMySqlConnection::class, $pdo);
+        $conn->bootCompleted();
+        $conn->setTransactionManager(new AsyncDatabaseTransactionsManager());
+
+        $results = $this->runParallel([
+            'a' => function () use ($conn, $pdo) {
+                try {
+                    $conn->transaction(fn () => null);
+                    $caught = null;
+                } catch (\Throwable $e) {
+                    $caught = $e->getMessage();
+                }
+
+                $next = $conn->transaction(fn () => 'next');
+
+                return [
+                    'caught' => $caught,
+                    'next' => $next,
+                    'log' => $pdo->log,
+                    'level' => $conn->transactionLevel(),
+                    'open' => $pdo->open,
+                ];
+            },
+        ]);
+
+        $this->assertStringContainsString('server has gone away', $results['a']['caught']);
+        $this->assertSame('next', $results['a']['next'], 'the next transaction starts on a clean handle');
+        $this->assertSame(['BEGIN', 'COMMIT', 'ROLLBACK', 'BEGIN', 'COMMIT'], $results['a']['log']);
+        $this->assertSame(0, $results['a']['level']);
+        $this->assertFalse($results['a']['open']);
+    }
+
+    /**
+     * A TransactionCommitting listener throwing aborts commit before PDO::commit():
+     * the handle must be rolled back and the failed transaction's afterCommit callbacks
+     * must not fire when a later transaction commits.
+     */
+    public function test_a_committing_listener_failure_rolls_back_and_drops_its_callbacks(): void
+    {
+        $pdo = $this->makeFailingCommitPdo();
+        $conn = $this->makeMockConnection(AsyncMySqlConnection::class, $pdo);
+        $conn->bootCompleted();
+        $conn->setTransactionManager(new AsyncDatabaseTransactionsManager());
+
+        $events = new \Illuminate\Events\Dispatcher();
+        $once = true;
+        $events->listen(\Illuminate\Database\Events\TransactionCommitting::class, function () use (&$once) {
+            if ($once) {
+                $once = false;
+                throw new \RuntimeException('abort commit');
+            }
+        });
+        $conn->setEventDispatcher($events);
+
+        $results = $this->runParallel([
+            'a' => function () use ($conn, $pdo) {
+                $log = [];
+
+                try {
+                    $conn->transaction(function () use ($conn, &$log) {
+                        $conn->afterCommit(function () use (&$log) {
+                            $log[] = 'FROM_FAILED_TX1';
+                        });
+                    });
+                } catch (\Throwable) {
+                }
+
+                $conn->transaction(function () use ($conn, &$log) {
+                    $conn->afterCommit(function () use (&$log) {
+                        $log[] = 'FROM_TX2';
+                    });
+                });
+
+                return ['callbacks' => $log, 'pdo' => $pdo->log, 'open' => $pdo->open];
+            },
+        ]);
+
+        $this->assertSame(['FROM_TX2'], $results['a']['callbacks']);
+        $this->assertSame(['BEGIN', 'ROLLBACK', 'BEGIN', 'COMMIT'], $results['a']['pdo']);
+        $this->assertFalse($results['a']['open']);
+    }
+
+    /**
+     * A deadlock on the final commit attempt has no retry left; its open handle must
+     * be rolled back just like a lost link's.
+     */
+    public function test_a_final_concurrency_commit_failure_rolls_back_the_handle(): void
+    {
+        $pdo = $this->makeFailingCommitPdo(new \PDOException(
+            'SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock; try restarting transaction'
+        ));
+        $conn = $this->makeMockConnection(AsyncMySqlConnection::class, $pdo);
+        $conn->bootCompleted();
+
+        $results = $this->runParallel([
+            'a' => function () use ($conn, $pdo) {
+                try {
+                    $conn->transaction(fn () => null);
+                    $caught = null;
+                } catch (\Throwable $e) {
+                    $caught = $e->getMessage();
+                }
+
+                return [
+                    'caught' => $caught,
+                    'log' => $pdo->log,
+                    'level' => $conn->transactionLevel(),
+                    'open' => $pdo->open,
+                ];
+            },
+        ]);
+
+        $this->assertStringContainsString('Deadlock found', $results['a']['caught']);
+        $this->assertSame(['BEGIN', 'COMMIT', 'ROLLBACK'], $results['a']['log']);
+        $this->assertSame(0, $results['a']['level']);
+        $this->assertFalse($results['a']['open']);
     }
 }
