@@ -100,6 +100,10 @@ class TrueAsyncServer implements ServerInterface
                     // A status line already on the wire has no replacement, and asking for one throws.
                     if (!$taResponse->isEnded() && !$taResponse->isHeadersSent())
                     {
+                        /* The failed response may have queued headers before its body threw (a
+                         * download's Content-Disposition, middleware headers); none of them
+                         * describe the server's 500. */
+                        $taResponse->resetHeaders();
                         $taResponse->setStatusCode(500);
                         $taResponse->setHeader('Content-Type', 'text/plain');
                         $taResponse->setBody(ServerError::body($e, app()));
@@ -134,7 +138,7 @@ class TrueAsyncServer implements ServerInterface
         RequestContext::current()->set(ScopedService::REQUEST, $request);
 
         /* HTTPS on the request already makes its URLs https; forcing the scheme too keeps them
-         * https when a trusted proxy's X-Forwarded-Proto says http, as OCTANE_HTTPS does. The
+         * https as OCTANE_HTTPS does, even if middleware changes the request scheme later. The
          * generator is the request's own, so this reaches no other request. */
         if (!empty($this->options['https'])) {
             app('url')->forceScheme('https');
@@ -717,6 +721,13 @@ class TrueAsyncServer implements ServerInterface
 
         foreach ($request->getHeaders() as $name => $value) {
             $server['HTTP_'.strtoupper(str_replace('-', '_', $name))] = $value;
+        }
+
+        /* With `https` on, every request is HTTPS even if a trusted proxy forwarded
+         * X-Forwarded-Proto: http. TrustProxies would otherwise let that header override
+         * HTTPS=on and make isSecure(), generated URLs and signed URLs disagree. */
+        if ($forcedHttps && array_key_exists('HTTP_X_FORWARDED_PROTO', $server)) {
+            $server['HTTP_X_FORWARDED_PROTO'] = 'https';
         }
 
         $converted = new Request(

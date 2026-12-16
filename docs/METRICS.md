@@ -85,7 +85,13 @@ One name carrying both the sum and the parts would make `sum(spawn_requests_tota
 every request twice, which is why `spawn_worker_*` is a family of its own. Alert on
 `spawn_requests_total`; read `spawn_worker_*` to see one worker stop while the others keep
 serving. `toPrometheus('laravel')` changes the prefix, and `total_requests` is renamed to
-`requests_total` because Prometheus names a counter with that suffix.
+`requests_total` because Prometheus names a counter with that suffix. A counter that already
+starts with `worker_` (`worker_wire_dropped_total`) drops that word from the base name, so the
+families are `spawn_wire_dropped_total` and `spawn_worker_wire_dropped_total`: it neither
+doubles the word nor shares a name with the per-worker series. Monotonic sum and sample
+counters whose names do not end in `_total` (`sojourn_sum_ns`, `service_sum_ns`,
+`sojourn_samples`, `paused_total_ns`, `tls_handshake_ns_sum`, `tls_handshake_ns_count`) are
+still typed `counter`; peaks and latest readings remain `gauge`.
 
 Nothing in the package guards the route. A metrics endpoint exposes request volume and
 error rates, so put it behind middleware, or on a listener only the monitoring network can

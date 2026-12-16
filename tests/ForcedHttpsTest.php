@@ -53,6 +53,33 @@ class ForcedHttpsTest extends TestCase
         $this->assertSame('http://example.com/x', $request->url());
     }
 
+    /** A trusted proxy's X-Forwarded-Proto: http must not undo async.server.https. */
+    public function test_forced_https_overrides_a_trusted_forwarded_proto(): void
+    {
+        $proxies = Request::getTrustedProxies();
+        $headers = Request::getTrustedHeaderSet();
+
+        Request::setTrustedProxies(
+            ['127.0.0.1'],
+            Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PROTO | Request::HEADER_X_FORWARDED_PORT,
+        );
+
+        try {
+            $request = $this->convert(
+                "GET /x HTTP/1.1\r\nHost: example.com\r\nX-Forwarded-Proto: http\r\n\r\n",
+                ['https' => true],
+            );
+
+            $this->assertTrue($request->isSecure());
+            $this->assertSame('https', $request->getScheme());
+            $this->assertSame(443, $request->getPort());
+            $this->assertSame('https://example.com/x', $request->url());
+            $this->assertSame('https://example.com', $request->getSchemeAndHttpHost());
+        } finally {
+            Request::setTrustedProxies($proxies, $headers);
+        }
+    }
+
     private function convert(string $raw, array $options): Request
     {
         $native  = \TrueAsync\http_parse_request($raw);

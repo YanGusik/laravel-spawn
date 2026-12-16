@@ -357,11 +357,16 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, &$exi
     );
 
     // What an exception says is for the log, not the client: a SQL error or a path in a 500
-    // body is a disclosure. app.debug is off in the bench application.
+    // body is a disclosure. app.debug is off in the bench application. The headers queued
+    // for the failed download do not describe the 500 either.
     $early = $request('GET', '/framing/stream-fails-early');
     $check(
-        'framing: a 500 the server answers itself does not carry the exception message (' . $early['body'] . ')',
+        'framing: a 500 the server answers itself carries neither the exception nor the failed response headers ('
+            . $early['body'] . ')',
         $early['status'] === 500 && !str_contains($early['body'], 'hunter2') && trim($early['body']) === 'Internal Server Error'
+            && ($early['headers']['content-type'] ?? null) === 'text/plain'
+            && !isset($early['headers']['content-disposition'])
+            && !isset($early['headers']['x-leak'])
     );
 
     // flush() alone reaches no output handler; a full buffer has to leave before the wait ends.
