@@ -25,6 +25,7 @@ class AsyncServiceProvider extends ServiceProvider
         $this->registerAuthAdapter();
         $this->registerDatabaseAdapter();
         $this->registerTransactionsManagerAdapter();
+        $this->registerExceptionAdapter();
         $this->registerPermissionAdapter();
         $this->registerInertiaAdapter();
         $this->registerSocialiteAdapter();
@@ -392,6 +393,31 @@ class AsyncServiceProvider extends ServiceProvider
             'db.transactions',
             fn () => new \Spawn\Laravel\Database\AsyncDatabaseTransactionsManager(),
         );
+    }
+
+    /**
+     * Keep the server's client-abort cancellation out of the application's error log and
+     * error reporter: Laravel's HTTP kernel catches every Throwable, including 499.
+     */
+    private function registerExceptionAdapter(): void
+    {
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            return;
+        }
+
+        $filter = static function ($handler): void {
+            if (is_object($handler) && method_exists($handler, 'dontReportWhen')) {
+                $handler->dontReportWhen(
+                    static fn (\Throwable $e): bool => \Spawn\Laravel\Server\ClientAbort::is($e)
+                );
+            }
+        };
+
+        $this->app->afterResolving(\Illuminate\Contracts\Debug\ExceptionHandler::class, $filter);
+
+        if ($this->app->resolved(\Illuminate\Contracts\Debug\ExceptionHandler::class)) {
+            $filter($this->app->make(\Illuminate\Contracts\Debug\ExceptionHandler::class));
+        }
     }
 
     private function registerSessionAdapter(): void
