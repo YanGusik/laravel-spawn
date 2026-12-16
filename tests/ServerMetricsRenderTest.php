@@ -9,10 +9,11 @@ use Spawn\Laravel\Server\ServerMetrics;
  * The Prometheus rendering, on a stats array written by hand.
  *
  * What the exposition has to satisfy is decided by Prometheus, not by the server: a
- * `_total` is a counter and everything else a gauge, a name carries its suffix rather
- * than its prefix, and a summed reading never shares a metric name with the per-worker
- * series it was summed from. The e2e test drives the same code against a running server;
- * this one pins the shape, including the cases a live server rarely produces.
+ * `_total` is a counter, as are the extension's monotonic sum/sample counters without that
+ * suffix, and everything else a gauge. A name carries its suffix rather than its prefix,
+ * and a summed reading never shares a metric name with the per-worker series it was
+ * summed from. The e2e test drives the same code against a running server; this one pins
+ * the shape, including the cases a live server rarely produces.
  */
 class ServerMetricsRenderTest extends TestCase
 {
@@ -99,6 +100,49 @@ class ServerMetricsRenderTest extends TestCase
 
         $this->assertStringContainsString("\nspawn_requests_shed_total 4\n", $text);
         $this->assertStringNotContainsString('spawn_worker_requests_shed_total', $text);
+    }
+
+    public function test_a_counter_already_prefixed_with_worker_does_not_double_the_prefix(): void
+    {
+        $text = ServerMetrics::render([
+            'workers' => [
+                0 => ['worker_wire_dropped_total' => 2],
+                3 => ['worker_wire_dropped_total' => 1],
+            ],
+            'totals' => ['worker_wire_dropped_total' => 3],
+        ]);
+
+        $this->assertStringContainsString("# TYPE spawn_wire_dropped_total counter\n", $text);
+        $this->assertStringContainsString("\nspawn_wire_dropped_total 3\n", $text);
+        $this->assertStringContainsString("# TYPE spawn_worker_wire_dropped_total counter\n", $text);
+        $this->assertStringContainsString('spawn_worker_wire_dropped_total{worker="0"} 2', $text);
+        $this->assertStringContainsString('spawn_worker_wire_dropped_total{worker="3"} 1', $text);
+        $this->assertStringNotContainsString('worker_worker_', $text);
+    }
+
+    public function test_monotonic_sum_and_sample_counters_are_typed_as_counters(): void
+    {
+        $monotonic = [
+            'sojourn_sum_ns' => 10,
+            'service_sum_ns' => 20,
+            'sojourn_samples' => 3,
+            'paused_total_ns' => 4,
+            'tls_handshake_ns_sum' => 50,
+            'tls_handshake_ns_count' => 5,
+        ];
+
+        $text = ServerMetrics::render(['totals' => $monotonic + [
+            'sojourn_max_ns' => 9,
+            'h2_ping_rtt_ns' => 8,
+        ]]);
+
+        foreach ($monotonic as $name => $value) {
+            $this->assertStringContainsString("# TYPE spawn_{$name} counter\n", $text);
+            $this->assertStringContainsString("\nspawn_{$name} {$value}\n", $text);
+        }
+
+        $this->assertStringContainsString("# TYPE spawn_sojourn_max_ns gauge\n", $text);
+        $this->assertStringContainsString("# TYPE spawn_h2_ping_rtt_ns gauge\n", $text);
     }
 
     public function test_an_empty_stats_array_renders_the_worker_count_alone(): void

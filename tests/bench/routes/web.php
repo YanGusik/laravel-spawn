@@ -271,7 +271,11 @@ $router->match(['POST', 'PUT'], '/echo-json', fn (Illuminate\Http\Request $reque
 // already returned, and the server answers 500 itself (ResponseFramingE2ETest).
 $router->get('/framing/stream-fails-early', fn () => response()->stream(function () {
     throw new \RuntimeException('secret: SQLSTATE password=hunter2');
-}));
+}, 200, [
+    'Content-Type'        => 'application/octet-stream',
+    'Content-Disposition' => 'attachment; filename="secret.bin"',
+    'X-Leak'              => 'stale',
+]));
 
 // One forwarding buffer's worth, then a wait: flush() alone reaches no output handler, so the
 // bytes have to leave once the buffer is full, not when the callback returns.

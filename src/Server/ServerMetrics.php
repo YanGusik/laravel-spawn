@@ -135,6 +135,19 @@ final class ServerMetrics
     }
 
     /**
+     * Extension counters whose name does not end in `_total` but that are still
+     * monotonic SUM counters rather than gauges.
+     */
+    private const MONOTONIC_COUNTERS = [
+        'sojourn_sum_ns',
+        'service_sum_ns',
+        'sojourn_samples',
+        'paused_total_ns',
+        'tls_handshake_ns_sum',
+        'tls_handshake_ns_count',
+    ];
+
+    /**
      * Render a `getStats()` array as Prometheus text. Public so a caller can render a
      * snapshot it holds — a stats array pulled over a queue, or a fixture in a test.
      *
@@ -151,7 +164,8 @@ final class ServerMetrics
         }
 
         /* Prometheus names a counter with the _total suffix; the extension names this one
-         * total_requests. */
+         * total_requests. A counter that already starts with worker_ drops that word from
+         * its base name so the per-worker family gets one worker_ prefix, not two. */
         $rename  = ['total_requests' => 'requests_total'];
         $totals  = $stats['totals'] ?? [];
         $workers = $stats['workers'] ?? [];
@@ -160,7 +174,15 @@ final class ServerMetrics
 
         foreach ($totals as $counter => $value) {
             $name = $rename[$counter] ?? $counter;
-            $type = str_ends_with($name, '_total') ? 'counter' : 'gauge';
+
+            if (str_starts_with($name, 'worker_')) {
+                $name = substr($name, strlen('worker_'));
+            }
+
+            $type = str_ends_with($name, '_total')
+                || in_array($name, self::MONOTONIC_COUNTERS, true)
+                    ? 'counter'
+                    : 'gauge';
 
             $lines[] = '# TYPE ' . $prefix . '_' . $name . ' ' . $type;
             $lines[] = $prefix . '_' . $name . ' ' . $value;
