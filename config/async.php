@@ -333,6 +333,9 @@ return [
         | Requires true_async_server 0.14.0 for the mount at "/"; on an older
         | build it is skipped with a line on stderr.
         |
+        | Mounts are registered longest prefix first, whatever their order here, so
+        | the mount at "/" answers only paths no more specific mount took.
+        |
         | 'etag' is on unless set to false. 'open_file_cache' => [entries, ttl]
         | caches open files; it is off unless given.
         |
