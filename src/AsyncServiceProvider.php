@@ -15,6 +15,7 @@ class AsyncServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->registerConfigAdapter();
+        $this->registerCacheAdapter();
         $this->registerEventDispatcherAdapter();
         $this->registerRouterAdapter();
         $this->registerHttpKernelAdapter();
@@ -253,6 +254,44 @@ class AsyncServiceProvider extends ServiceProvider
         $original = $this->app['config'];
         $async = new \Spawn\Laravel\Config\AsyncConfig($original->all());
         $this->app->instance('config', $async);
+    }
+
+    /**
+     * Give the array cache driver per-request storage. CacheManager is a singleton and
+     * its array store keeps values in one process-wide array otherwise. An application's
+     * own array driver is left as it is.
+     */
+    private function registerCacheAdapter(): void
+    {
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            return;
+        }
+
+        $adapt = function ($manager): void {
+            if (! $manager instanceof \Illuminate\Cache\CacheManager) {
+                return;
+            }
+
+            if ((fn (): bool => isset($this->customCreators['array']))->call($manager)) {
+                return;
+            }
+
+            $manager->extend('array', function ($app, array $config) {
+                return $this->repository(
+                    new \Spawn\Laravel\Cache\AsyncArrayStore(
+                        $config['serialize'] ?? false,
+                        $this->getSerializableClasses($config),
+                    ),
+                    $config,
+                );
+            });
+        };
+
+        $this->app->afterResolving('cache', $adapt);
+
+        if ($this->app->resolved('cache')) {
+            $adapt($this->app->make('cache'));
+        }
     }
 
     private function registerSocialiteAdapter(): void
