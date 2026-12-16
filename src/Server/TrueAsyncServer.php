@@ -84,6 +84,10 @@ class TrueAsyncServer implements ServerInterface
                 try {
                     $this->handleHttp($taRequest, $taResponse, $server, $telescopeEnabled);
                 } catch (\TrueAsync\HttpException $e) {
+                    if (ClientAbort::is($e)) {
+                        return;
+                    }
+
                     // The extension's own answer: a 4xx it raised itself, or one a handler asked for.
                     throw $e;
                 } catch (\Throwable $e) {
@@ -848,7 +852,14 @@ class TrueAsyncServer implements ServerInterface
         }
 
         $taResponse->setBody($content);
-        $taResponse->end();
+
+        try {
+            $taResponse->end();
+        } catch (\Throwable $e) {
+            if (! ClientAbort::is($e)) {
+                throw $e;
+            }
+        }
     }
 
     /**
@@ -906,6 +917,16 @@ class TrueAsyncServer implements ServerInterface
             $taResponse->write($content);
             $taResponse->end();
         } catch (\Throwable $e) {
+            if (ClientAbort::is($e)) {
+                if ($taResponse->isHeadersSent()
+                    && method_exists($taResponse, 'abort')
+                    && ! $taResponse->isEnded()) {
+                    $taResponse->abort();
+                }
+
+                return;
+            }
+
             if (! $taResponse->isHeadersSent()) {
                 throw $e;
             }
@@ -1021,6 +1042,14 @@ class TrueAsyncServer implements ServerInterface
                 }
             );
         } catch (\Throwable $e) {
+            if (ClientAbort::is($e)) {
+                if ($taResponse->isHeadersSent() && method_exists($taResponse, 'abort')) {
+                    $taResponse->abort();
+                }
+
+                return;
+            }
+
             // abort() came with server 0.17.0; it leaves a response that never started streaming alone.
             if ($taResponse->isHeadersSent() && method_exists($taResponse, 'abort')) {
                 $taResponse->abort();
@@ -1033,7 +1062,13 @@ class TrueAsyncServer implements ServerInterface
             return;
         }
 
-        $taResponse->end();
+        try {
+            $taResponse->end();
+        } catch (\Throwable $e) {
+            if (! ClientAbort::is($e)) {
+                throw $e;
+            }
+        }
     }
 
     /**
