@@ -184,6 +184,10 @@ class AsyncApplication extends Application
 
         FacadeCache::stopCaching();
 
+        if (class_exists(\Illuminate\Support\Once::class)) {
+            \Spawn\Laravel\Support\AsyncOnce::install();
+        }
+
         foreach ($this->scopedAliases() as $alias) {
             $this->proxyFacade($alias);
         }

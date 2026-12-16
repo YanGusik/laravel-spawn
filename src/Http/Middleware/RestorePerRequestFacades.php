@@ -30,6 +30,10 @@ final class RestorePerRequestFacades
     public function handle(Request $request, Closure $next): Response
     {
         if ($this->app instanceof AsyncApplication) {
+            if (class_exists(\Illuminate\Support\Once::class)) {
+                \Spawn\Laravel\Support\AsyncOnce::install();
+            }
+
             $this->app->restorePerRequestFacades();
         }
 
