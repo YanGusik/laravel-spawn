@@ -525,7 +525,7 @@ class TrueAsyncServer implements ServerInterface
 
     private function registerStaticHandlers(HttpServer $server): void
     {
-        foreach ($this->options['static_handlers'] ?? [] as $sh) {
+        foreach (self::staticHandlersLongestPrefixFirst($this->options['static_handlers'] ?? []) as $sh) {
             $prefix = $sh['prefix'] ?? '/static/';
             $root   = $sh['root'] ?? '/data/static';
 
@@ -568,6 +568,26 @@ class TrueAsyncServer implements ServerInterface
 
             $server->addStaticHandler($handler);
         }
+    }
+
+    /**
+     * The configured static mounts, longest URL prefix first. The server matches mounts in
+     * registration order, so the document-root mount at "/" has to come after every
+     * sub-mount or it answers their files with its own settings.
+     *
+     * @param  array<int, array<string, mixed>>  $handlers
+     * @return array<int, array<string, mixed>>
+     */
+    private static function staticHandlersLongestPrefixFirst(array $handlers): array
+    {
+        usort($handlers, static function (array $a, array $b): int {
+            $aPrefix = $a['prefix'] ?? '/static/';
+            $bPrefix = $b['prefix'] ?? '/static/';
+
+            return strlen($bPrefix) <=> strlen($aPrefix);
+        });
+
+        return $handlers;
     }
 
     /**

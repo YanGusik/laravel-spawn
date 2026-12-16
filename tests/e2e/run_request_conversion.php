@@ -48,6 +48,8 @@ if ($rc !== 0) {
 $staticDir = "{$certDir}/static";
 @mkdir($staticDir, 0700, true);
 file_put_contents("{$staticDir}/a.txt", 'static');
+@mkdir("{$staticDir}/sub_no_etag", 0700, true);
+file_put_contents("{$staticDir}/sub_no_etag/a.txt", 'static');
 // The layout of `php artisan storage:link`: a document root whose `storage` links outside it,
 // once declared in filesystems.links and once not.
 foreach (['linked', 'unlinked', 'store'] as $dir) { @mkdir("{$staticDir}/{$dir}", 0700, true); }
@@ -65,6 +67,7 @@ register_shutdown_function(static function () use ($certDir, $cert, $key, $stati
     foreach (['.well-known/acme.txt', 'data.spawn', 'home.html'] as $f) { @unlink("{$staticDir}/opts/{$f}"); }
     @rmdir("{$staticDir}/opts/.well-known"); @rmdir("{$staticDir}/opts");
     foreach (['linked', 'unlinked', 'store'] as $dir) { @rmdir("{$staticDir}/{$dir}"); }
+    @unlink("{$staticDir}/sub_no_etag/a.txt"); @rmdir("{$staticDir}/sub_no_etag");
     @unlink("{$staticDir}/a.txt"); @rmdir($staticDir);
     @unlink($cert); @unlink($key); @rmdir($certDir);
 });
@@ -91,6 +94,8 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
                 'tls_cert'  => $cert,
                 'tls_key'   => $key,
                 'static_handlers' => [
+                    ['prefix' => '/', 'root' => $staticDir, 'on_missing' => 'next'],
+                    ['prefix' => '/sub_no_etag/', 'root' => "{$staticDir}/sub_no_etag", 'etag' => false],
                     ['prefix' => '/static-etag/', 'root' => $staticDir],
                     ['prefix' => '/static-no-etag/', 'root' => $staticDir, 'etag' => false],
                     ['prefix' => '/linked/', 'root' => "{$staticDir}/linked", 'on_missing' => 'next'],
@@ -366,6 +371,14 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
     $seen = $headersOf('/static-no-etag/a.txt');
 
     $check('static: `etag` => false sends none', is_array($seen) && !isset($seen['etag']) && str_contains($seen['status'], '200'), $seen);
+
+    $seen = $headersOf('/sub_no_etag/a.txt');
+
+    $check(
+        'static: a sub-mount beats the root mount configured before it',
+        is_array($seen) && !isset($seen['etag']) && str_contains($seen['status'], '200'),
+        $seen
+    );
 
     // The mount options reach the handler.
     $seen = $headersOf('/opts/.well-known/acme.txt');
