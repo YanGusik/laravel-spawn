@@ -544,6 +544,7 @@ final class TestWorker
             if (! isset($wired[$alias])) {
                 if (! $this->served || ($this->untouched[$service] ?? null) !== ServiceChanges::snapshot($service)) {
                     $this->servicesByTest[$alias] = new ServiceState($service);
+                    unset($this->changesOfOwn[$alias]);
 
                     if (isset($this->asBuilt[$service])) {
                         $this->changesOfOwn[$alias] = ServiceChanges::since(

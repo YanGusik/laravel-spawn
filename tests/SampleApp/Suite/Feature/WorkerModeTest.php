@@ -96,8 +96,19 @@ class WorkerModeTest extends TestCase
         $this->assertSame('ann', Cache::get('audit'));
     }
 
-    public function test_a_scoped_class_is_one_object_in_a_request(): void
+    public function test_a_scoped_class_or_interface_is_one_object_in_a_request(): void
     {
         $this->get('/visitor')->assertContent('same');
+        $this->get('/locator')->assertContent('same');
+    }
+
+    public function test_a_service_a_request_replaced_can_be_changed_again(): void
+    {
+        app(Tenant::class)->name = 'by test';
+        $this->get('/tenant-replaced');
+
+        app(Tenant::class)->name = 'by test again';
+        $this->get('/tenant')->assertContent('by test again');
+        $this->get('/tenant/acme')->assertContent('acme');
     }
 }

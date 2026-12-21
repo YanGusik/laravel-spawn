@@ -652,9 +652,13 @@ class AsyncApplication extends Application
         // object every time and never caches. Serving it from the context would hand
         // back an object built for somebody else's parameters.
         if ($this->asyncMode && $parameters === []) {
-            // Puts a #[Scoped] class on Laravel's scoped list before its first object is built, not after.
+            // Takes in #[Bind], #[Scoped] and #[Singleton] before the first object is built, not after. An attribute's
+            // binding is the application's, though the test may be the first to ask for it.
             if (! isset($this->bindings[$alias]) && ! isset($this->instances[$alias])) {
+                $replacedByTest = $this->replacedByTest;
+                $this->getConcrete($alias);
                 $this->isShared($alias);
+                $this->replacedByTest = $replacedByTest;
             }
 
             $instance = $this->tryResolveScoped($alias);

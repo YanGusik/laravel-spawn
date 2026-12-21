@@ -14,6 +14,7 @@ use Spawn\Laravel\Tests\SampleApp\App\Gateway;
 use Spawn\Laravel\Tests\SampleApp\App\KeptUser;
 use Spawn\Laravel\Tests\SampleApp\App\Order;
 use Spawn\Laravel\Tests\SampleApp\App\OrderMail;
+use Spawn\Laravel\Tests\SampleApp\App\Locates;
 use Spawn\Laravel\Tests\SampleApp\App\OrderPlaced;
 use Spawn\Laravel\Tests\SampleApp\App\ShipOrder;
 use Spawn\Laravel\Tests\SampleApp\App\Tenant;
@@ -92,6 +93,12 @@ Route::get('/settings/change', function () {
 Route::get('/author', fn (Author $author) => $author->name());
 Route::get('/author/prefix/{prefix}', function (Author $author, string $prefix) {
     $author->prefix = $prefix.' ';
+});
+Route::get('/locator', fn (Locates $locator) => $locator === app(Locates::class) ? 'same' : 'another');
+Route::get('/tenant-replaced', function () {
+    $tenant = new Tenant();
+    $tenant->name = 'replaced';
+    app()->instance(Tenant::class, $tenant);
 });
 Route::get('/visitor', fn (Visitor $visitor) => $visitor === app(Visitor::class) ? 'same' : 'another');
 Route::get('/author/items', fn (Author $author) => $author->items());
