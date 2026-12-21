@@ -2,7 +2,7 @@
 
 namespace Spawn\Laravel\Foundation;
 
-use ReflectionClass;
+use ReflectionObject;
 use ReflectionProperty;
 
 /**
@@ -190,7 +190,7 @@ final class PerRequestCaptureAudit
     }
 
     /**
-     * Declared properties of the object, its own first and its parents' after.
+     * Properties of the object, its own and the dynamic ones first and its parents' after.
      *
      * Reflection on a class omits the private properties of its parents, and a captured
      * service is exactly the kind of thing a base class keeps private.
@@ -201,7 +201,7 @@ final class PerRequestCaptureAudit
     {
         $properties = [];
 
-        for ($class = new ReflectionClass($subject); $class !== false; $class = $class->getParentClass()) {
+        for ($class = new ReflectionObject($subject); $class !== false; $class = $class->getParentClass()) {
             foreach ($class->getProperties() as $property) {
                 // Inherited properties are reported by every class down the chain; the
                 // first sighting is the one that can read the value.

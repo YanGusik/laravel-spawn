@@ -170,6 +170,25 @@ class AsyncDiagnosticsTest extends AsyncTestCase
         $this->assertStringContainsString('->helper->inner', $this->logged($app->enableAsyncMode(...)));
     }
 
+    public function test_a_capture_in_a_dynamic_property_is_reported(): void
+    {
+        $app = $this->containerWithPerRequestWidget();
+
+        $app->singleton('middleware', function ($app) {
+            $state = new \stdClass();
+            $state->shared = ['widget' => $app->make('widgets')];
+
+            return new class ($state) {
+                public function __construct(public object $state)
+                {
+                }
+            };
+        });
+        $app->make('middleware');
+
+        $this->assertStringContainsString("->state->shared['widget']", $this->logged($app->enableAsyncMode(...)));
+    }
+
     public function test_a_singleton_holding_the_container_is_not_reported(): void
     {
         $app = $this->containerWithPerRequestWidget();

@@ -2,227 +2,176 @@
 
 namespace Spawn\Laravel\Inertia;
 
-use Closure;
-use Illuminate\Contracts\Support\Arrayable;
-use Illuminate\Support\Arr;
-use Inertia\ProvidesInertiaProperties;
 use Inertia\Response;
 use Inertia\ResponseFactory;
+use Inertia\ScrollProp;
 use Spawn\Laravel\Foundation\RequestContext;
+
+use function Async\root_context;
 
 /**
  * Coroutine-safe Inertia ResponseFactory.
  *
- * Before bootCompleted(): behaves like stock ResponseFactory.
- * After bootCompleted(): per-request state is stored in RequestContext.
+ * The factory is one object per worker, and Inertia keeps the state of a request in its
+ * properties: the shared props, the root view, the version, the history and URL settings.
+ * bootCompleted() removes them from this object, so every read and write Inertia's own
+ * methods make falls through to `__get()` and `__set()` and lands in the state of the
+ * current request, which starts as a copy of what boot configured. A render that suspends
+ * therefore goes on with its own request's state. AsyncViewFactory works the same way.
  *
- * Isolated state: sharedProps, rootView, version, encryptHistory, urlResolver.
+ * The properties are taken from the installed ResponseFactory, so one that an Inertia
+ * upgrade adds moves as well, unless it is private.
+ *
+ * Until bootCompleted() this is the stock factory. After it, code outside any request reads
+ * and writes a state of its own, which no request sees.
  */
 class AsyncResponseFactory extends ResponseFactory
 {
     private const CTX_KEY = 'inertia.state';
 
-    /** The version a render in progress resolved before it built its Response. */
-    private const CTX_RENDERING_VERSION = 'inertia.rendering_version';
-
-    private bool $async = false;
+    /** What boot configured, property name => value: the template of every other state. */
+    private ?\stdClass $bootState = null;
 
     /**
-     * What boot configured, captured when async mode starts: each request starts from it.
-     * The properties themselves cannot serve, because render() swaps them.
-     *
-     * @var array{sharedProps: array, rootView: string, version: mixed, encryptHistory: ?bool, urlResolver: ?Closure}
+     * The state of code that runs in the worker's root context. Until bootCompleted() it holds
+     * only properties Inertia does not declare, which a macro may keep on the factory.
      */
-    private array $bootState;
+    private ?\stdClass $outsideState = null;
+
+    /**
+     * Take over what the application configured on a stock factory before it was replaced.
+     */
+    public function adopt(ResponseFactory $stock): static
+    {
+        foreach (self::movedProperties() as $property) {
+            $this->{$property->getName()} = $property->getValue($stock);
+        }
+
+        return $this;
+    }
 
     public function bootCompleted(): void
     {
-        $this->bootState = [
-            'sharedProps' => $this->sharedProps,
-            'rootView' => $this->rootView,
-            'version' => $this->version,
-            'encryptHistory' => $this->encryptHistory,
-            'urlResolver' => $this->urlResolver,
-        ];
-        $this->async = true;
+        // A second pass would read the properties back through __get() and lose the template.
+        if ($this->bootState !== null) {
+            return;
+        }
+
+        $state = $this->outsideState ?? new \stdClass();
+        $this->outsideState = null;
+
+        foreach (self::movedProperties() as $property) {
+            $name = $property->getName();
+            $state->$name = $this->$name;
+
+            unset($this->$name);
+        }
+
+        $this->bootState = $state;
     }
 
-    private function getState(): array
+    public function render($component, $props = []): Response
     {
-        $ctx = RequestContext::current();
-        $state = $ctx->find(self::CTX_KEY);
+        // Route::inertia() keeps its props in the route, which every request shares.
+        if ($this->bootState !== null && is_array($props)) {
+            $props = self::withOwnScrollProps($props);
+        }
 
-        if ($state === null) {
-            $state = $this->bootState;
-            $ctx->set(self::CTX_KEY, $state);
+        return parent::render($component, $props);
+    }
+
+    public function getRootView(): string
+    {
+        return $this->rootView;
+    }
+
+    /**
+     * @return mixed a reference into the state, so that Inertia's `Arr::set($this->sharedProps, …)`
+     *   writes in place
+     */
+    public function &__get(string $name)
+    {
+        $state = $this->state();
+
+        return $state->$name;
+    }
+
+    public function __set(string $name, mixed $value): void
+    {
+        $this->state()->$name = $value;
+    }
+
+    public function __isset(string $name): bool
+    {
+        return isset($this->state()->$name);
+    }
+
+    public function __unset(string $name): void
+    {
+        unset($this->state()->$name);
+    }
+
+    private function state(): \stdClass
+    {
+        if ($this->bootState === null) {
+            return $this->outsideState ??= new \stdClass();
+        }
+
+        $context = RequestContext::current();
+
+        if ($context === root_context()) {
+            return $this->outsideState ??= $this->newState();
+        }
+
+        // Inside a request its own context only: a state found above it would be shared.
+        $state = RequestContext::inRequest()
+            ? $context->findLocal(self::CTX_KEY)
+            : $context->find(self::CTX_KEY);
+
+        if (! $state instanceof \stdClass) {
+            $state = $this->newState();
+            $context->set(self::CTX_KEY, $state, replace: true);
         }
 
         return $state;
     }
 
-    private function setState(string $key, mixed $value): void
+    private function newState(): \stdClass
     {
-        $state = $this->getState();
-        $state[$key] = $value;
-        RequestContext::current()->set(self::CTX_KEY, $state, replace: true);
+        $state = clone $this->bootState;
+        $state->sharedProps = self::withOwnScrollProps($state->sharedProps);
+
+        return $state;
     }
 
-    public function share($key, $value = null): void
+    /**
+     * The props with a copy of every scroll prop among them. It is the one prop of Inertia's
+     * that writes to itself while it renders: it keeps the page it resolved, so a shared
+     * one would answer every later request with the rows of the first.
+     *
+     * @param  array<array-key, mixed>  $props
+     * @return array<array-key, mixed>
+     */
+    private static function withOwnScrollProps(array $props): array
     {
-        if (! $this->async) {
-            parent::share($key, $value);
-            return;
+        // By value: the tree is copied only along the path to a scroll prop.
+        foreach ($props as $key => $value) {
+            if ($value instanceof ScrollProp) {
+                $props[$key] = clone $value;
+            } elseif (is_array($value) && ($own = self::withOwnScrollProps($value)) !== $value) {
+                $props[$key] = $own;
+            }
         }
 
-        $state = $this->getState();
-        $shared = $state['sharedProps'];
-
-        if (is_array($key)) {
-            $shared = array_merge($shared, $key);
-        } elseif ($key instanceof Arrayable) {
-            $shared = array_merge($shared, $key->toArray());
-        } elseif ($key instanceof ProvidesInertiaProperties) {
-            $shared = array_merge($shared, [$key]);
-        } else {
-            Arr::set($shared, $key, $value);
-        }
-
-        $this->setState('sharedProps', $shared);
+        return $props;
     }
 
-    public function getShared(?string $key = null, $default = null)
+    /** @return list<\ReflectionProperty> */
+    private static function movedProperties(): array
     {
-        if (! $this->async) {
-            return parent::getShared($key, $default);
-        }
-
-        $shared = $this->getState()['sharedProps'];
-
-        if ($key) {
-            return Arr::get($shared, $key, $default);
-        }
-
-        return $shared;
-    }
-
-    public function flushShared()
-    {
-        if (! $this->async) {
-            parent::flushShared();
-            return;
-        }
-
-        $this->setState('sharedProps', []);
-    }
-
-    public function setRootView(string $name): void
-    {
-        if (! $this->async) {
-            parent::setRootView($name);
-            return;
-        }
-
-        $this->setState('rootView', $name);
-    }
-
-    public function getRootView(): string
-    {
-        if (! $this->async) {
-            return $this->rootView;
-        }
-
-        return $this->getState()['rootView'];
-    }
-
-    public function version($version): void
-    {
-        if (! $this->async) {
-            parent::version($version);
-            return;
-        }
-
-        $this->setState('version', $version);
-    }
-
-    public function getVersion(): string
-    {
-        if (! $this->async) {
-            return parent::getVersion();
-        }
-
-        $rendering = RequestContext::current()->find(self::CTX_RENDERING_VERSION);
-
-        if ($rendering !== null) {
-            return $rendering;
-        }
-
-        $version = $this->getState()['version'];
-
-        if ($version instanceof Closure) {
-            $version = app()->call($version);
-        }
-
-        return (string) ($version ?? '');
-    }
-
-    public function encryptHistory($encrypt = true): void
-    {
-        if (! $this->async) {
-            parent::encryptHistory($encrypt);
-            return;
-        }
-
-        $this->setState('encryptHistory', $encrypt);
-    }
-
-    public function resolveUrlUsing(?Closure $urlResolver = null): void
-    {
-        if (! $this->async) {
-            parent::resolveUrlUsing($urlResolver);
-            return;
-        }
-
-        $this->setState('urlResolver', $urlResolver);
-    }
-
-    public function render($component, $props = []): Response
-    {
-        if (! $this->async) {
-            return parent::render($component, $props);
-        }
-
-        // Temporarily inject our per-coroutine state into the parent properties
-        // so that parent::render() picks them up correctly across Inertia versions.
-        //
-        // The swap holds only while nothing suspends: a sibling render would swap the same
-        // properties under this one. The version is the part that does — the stock middleware
-        // hashes the manifest file, and file I/O suspends — so it is resolved first, and
-        // parent::render() gets it back from getVersion() without running the closure again.
-        $ctx = RequestContext::current();
-        $ctx->set(self::CTX_RENDERING_VERSION, $this->getVersion(), replace: true);
-
-        $origShared = $this->sharedProps;
-        $origRootView = $this->rootView;
-        $origVersion = $this->version;
-        $origEncrypt = $this->encryptHistory;
-        $origUrl = $this->urlResolver;
-
-        $state = $this->getState();
-        $this->sharedProps = $state['sharedProps'];
-        $this->rootView = $state['rootView'];
-        $this->version = $state['version'];
-        $this->encryptHistory = $state['encryptHistory'];
-        $this->urlResolver = $state['urlResolver'];
-
-        try {
-            return parent::render($component, $props);
-        } finally {
-            $ctx->unset(self::CTX_RENDERING_VERSION);
-            $this->sharedProps = $origShared;
-            $this->rootView = $origRootView;
-            $this->version = $origVersion;
-            $this->encryptHistory = $origEncrypt;
-            $this->urlResolver = $origUrl;
-        }
+        return array_values(array_filter(
+            (new \ReflectionClass(ResponseFactory::class))->getProperties(),
+            static fn (\ReflectionProperty $property): bool => ! $property->isStatic() && ! $property->isPrivate(),
+        ));
     }
 }
