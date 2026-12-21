@@ -17,6 +17,7 @@ use Spawn\Laravel\Tests\SampleApp\App\OrderMail;
 use Spawn\Laravel\Tests\SampleApp\App\OrderPlaced;
 use Spawn\Laravel\Tests\SampleApp\App\ShipOrder;
 use Spawn\Laravel\Tests\SampleApp\App\Tenant;
+use Spawn\Laravel\Tests\SampleApp\App\Visitor;
 
 Route::get('/login', fn () => 'login form')->name('login');
 
@@ -89,6 +90,11 @@ Route::get('/settings/change', function () {
 });
 
 Route::get('/author', fn (Author $author) => $author->name());
+Route::get('/author/prefix/{prefix}', function (Author $author, string $prefix) {
+    $author->prefix = $prefix.' ';
+});
+Route::get('/visitor', fn (Visitor $visitor) => $visitor === app(Visitor::class) ? 'same' : 'another');
+Route::get('/author/items', fn (Author $author) => $author->items());
 Route::get('/second', fn () => Auth::user()->name)->middleware('auth:second');
 
 Route::get('/tenant', fn (Tenant $tenant) => $tenant->name ?? 'none');

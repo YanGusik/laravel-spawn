@@ -5,6 +5,7 @@ namespace Spawn\Laravel\Tests\SampleApp\Suite\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use PHPUnit\Framework\Attributes\Group;
+use Spawn\Laravel\Tests\SampleApp\App\Author;
 use Spawn\Laravel\Tests\SampleApp\App\Tenant;
 use Spawn\Laravel\Tests\SampleApp\App\User;
 use Spawn\Laravel\Tests\SampleApp\Suite\TestCase;
@@ -56,11 +57,25 @@ class WorkerModeTest extends TestCase
     {
         $tenant = app(Tenant::class);
         $tenant->name = 'by test';
+        $tenant->notes->push('first');
+
+        $this->post('/tenant/note/second')->assertSee('first,second');
+        $this->get('/tenant')->assertSee('by test');
+    }
+
+    public function test_what_the_test_wrote_ends_with_a_request_that_writes_over_it(): void
+    {
+        $tenant = app(Tenant::class);
+        $tenant->name = 'by test';
+        app(Author::class)->prefix = 'by ';
 
         $this->get('/tenant/acme');
         $this->assertSame('acme', $tenant->name);
+        $this->get('/author/prefix/from');
+        $this->assertSame('from ', app(Author::class)->prefix);
 
-        $this->get('/tenant')->assertSee('by test');
+        $this->get('/tenant')->assertContent('none');
+        $this->get('/author')->assertContent('nobody');
     }
 
     public function test_a_query_of_a_spawned_coroutine_is_refused_while_the_test_holds_a_transaction(): void
@@ -79,5 +94,10 @@ class WorkerModeTest extends TestCase
         $this->actingAs(new User(['name' => 'bob']));
 
         $this->assertSame('ann', Cache::get('audit'));
+    }
+
+    public function test_a_scoped_class_is_one_object_in_a_request(): void
+    {
+        $this->get('/visitor')->assertContent('same');
     }
 }

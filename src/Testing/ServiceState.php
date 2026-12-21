@@ -42,6 +42,43 @@ final class ServiceState
     }
 
     /**
+     * From now on set the service back to these values.
+     *
+     * @param  array<string, mixed>  $values  by property, named as an array cast names it
+     * @param  bool  $only  whether a property that is not among them has no value, and else keeps the one it had
+     */
+    public function take(array $values, bool $only): void
+    {
+        $before = [];
+
+        foreach ($this->values as [$property, $value]) {
+            $before[self::nameOf($property)] = $value;
+        }
+
+        $properties = [...array_column($this->values, 0), ...$this->uninitialized];
+        $values += $only ? [] : $before;
+        $this->values = $this->uninitialized = [];
+
+        foreach ($properties as $property) {
+            $name = self::nameOf($property);
+
+            if (array_key_exists($name, $values)) {
+                $this->values[] = [$property, $values[$name]];
+            } else {
+                $this->uninitialized[] = $property;
+            }
+        }
+    }
+
+    private static function nameOf(ReflectionProperty $property): string
+    {
+        $scope = $property->isPrivate() ? "\0{$property->getDeclaringClass()->getName()}\0"
+            : ($property->isProtected() ? "\0*\0" : '');
+
+        return $scope.$property->getName();
+    }
+
+    /**
      * Set the service back to the state it had when this object was made, and return it.
      */
     public function restore(): object

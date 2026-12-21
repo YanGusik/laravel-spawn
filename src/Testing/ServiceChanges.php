@@ -13,13 +13,17 @@ use Traversable;
  */
 final class ServiceChanges
 {
+    /** Ends the name under which a snapshot has the items of a collection; an array cast calls no property so. */
+    private const ITEMS = "\0\0items";
+
     /** What an array cast calls the property of a URL generator that holds its default parameters. */
     private const ROUTE_GENERATOR = "\0*\0routeGenerator";
 
     /**
+     * @param  class-string  $class  of the service; an object of another one is not given the changes
      * @param  array<string, mixed>  $values  by property, named as an array cast names it
      */
-    private function __construct(private readonly array $values)
+    private function __construct(private readonly string $class, private readonly array $values)
     {
     }
 
@@ -43,7 +47,7 @@ final class ServiceChanges
 
         foreach ($state as $name => $value) {
             if ($value instanceof Traversable || $value instanceof stdClass) {
-                $state["$name\0items"] = (array) $value;
+                $state[$name.self::ITEMS] = (array) $value;
             }
         }
 
@@ -67,8 +71,8 @@ final class ServiceChanges
                 continue;
             }
 
-            if (str_ends_with($name, "\0items")) {
-                $name = substr($name, 0, -strlen("\0items"));
+            if (str_ends_with($name, self::ITEMS)) {
+                $name = substr($name, 0, -strlen(self::ITEMS));
                 $value = ((array) $service)[$name];
             }
 
@@ -77,7 +81,64 @@ final class ServiceChanges
             }
         }
 
-        return new self($values);
+        return new self($service::class, $values);
+    }
+
+    /**
+     * What is left of these changes after a request that made the snapshot $after of $before, or null when the request
+     * wrote over one of them. An array or a collection the request only added to goes on as the request left it.
+     *
+     * @param  Closure(object): bool  $skip  see since()
+     */
+    public function outlasting(array $before, array $after, Closure $skip): ?self
+    {
+        $values = $this->values;
+
+        foreach ($values as $name => $_) {
+            if (! self::added($before, $after, $name) || ! self::added($before, $after, $name.self::ITEMS)) {
+                return null;
+            }
+
+            if (is_array($after[$name] ?? null)) {
+                $values[$name] = array_filter($after[$name], static fn ($item) => ! is_object($item) || ! $skip($item));
+            }
+        }
+
+        return new self($this->class, $values);
+    }
+
+    /**
+     * Whether everything $before has under $name is in $after as well, a level of arrays inside included.
+     */
+    private static function added(array $before, array $after, string|int $name): bool
+    {
+        if (! array_key_exists($name, $before) || ! array_key_exists($name, $after)) {
+            return array_key_exists($name, $before) === array_key_exists($name, $after);
+        }
+
+        if ($before[$name] === $after[$name]) {
+            return true;
+        }
+
+        if (! is_array($before[$name]) || ! is_array($after[$name])) {
+            return false;
+        }
+
+        foreach ($before[$name] as $key => $_) {
+            if (! self::added($before[$name], $after[$name], $key) || ! array_key_exists($key, $after[$name])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @return array<string, mixed> by property, named as an array cast names it
+     */
+    public function values(): array
+    {
+        return $this->values;
     }
 
     public function isEmpty(): bool
@@ -90,11 +151,15 @@ final class ServiceChanges
      */
     public function with(self $later): self
     {
-        return new self($later->values + $this->values);
+        return new self($later->class, $later->values + ($later->class === $this->class ? $this->values : []));
     }
 
     public function applyTo(object $service): void
     {
+        if ($service::class !== $this->class) {
+            return;
+        }
+
         foreach ($this->values as $name => $value) {
             if ($service instanceof UrlGenerator && $name === self::ROUTE_GENERATOR) {
                 $service->defaults($value);
@@ -111,6 +176,9 @@ final class ServiceChanges
                 $service->$property = $value;
             } elseif (! ($reflection = new ReflectionProperty($class, $property))->isReadOnly()) {
                 $reflection->setRawValue($service, $value);
+            } elseif (is_object($value) && $reflection->isInitialized($service)) {
+                // The collection stays the service's own and gets the items.
+                (new self($value::class, (array) $value))->applyTo($reflection->getRawValue($service));
             }
         }
     }

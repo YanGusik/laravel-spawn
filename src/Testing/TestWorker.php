@@ -65,7 +65,7 @@ use function Async\timeout;
  *   permission team, the users put on the guards, and the per-request services the test resolved before its first
  *   request or changed later. Those stay the very objects the test holds, set back before each request to what the test
  *   made of them. One that holds the auth manager, the session or the request is built by the request itself, and what
- *   the test wrote to it is written again;
+ *   the test wrote to it is written again. Either ends with a request that writes over what the test wrote;
  * - the session's data, whoever wrote it, as a browser's cookie would bring it;
  * - everything else built anew.
  *
@@ -130,8 +130,11 @@ final class TestWorker
     /** @var WeakMap<object, array<string, mixed>> a per-request service's snapshot before the test could change it */
     private WeakMap $untouched;
 
-    /** @var array<string, array<string, string>> see capturesOfUsers(), as they were when the request started */
-    private array $usersKeptBefore = [];
+    /** @var array<string, ServiceChanges> by alias, what the test wrote to those of $servicesByTest */
+    private array $changesOfOwn = [];
+
+    /** @var array<string, array<string, mixed>> by alias, the snapshots of $servicesByTest as the request got them */
+    private array $given = [];
 
     /** @var array<string, int> by connection name, the transaction level the running request started at */
     private array $transactionFloor = [];
@@ -228,6 +231,7 @@ final class TestWorker
 
         foreach ($this->servicesByTest as $alias => $state) {
             $this->app->instance($alias, $state->restore());
+            $this->given[$alias] = ServiceChanges::snapshot($state->service);
         }
 
         $this->copySession($services['session'] ?? null);
@@ -237,7 +241,6 @@ final class TestWorker
         unset($this->servicesByTest[DeferredCallbackCollection::class]);
 
         $this->served = true;
-        $this->usersKeptBefore = $this->capturesOfUsers($this->usersByTest);
         $this->transactionFloor = $this->transactionLevels();
         $this->refreshedBefore = RefreshDatabaseState::$lazilyRefreshed;
         $this->coroutinesBefore = array_fill_keys(
@@ -275,19 +278,13 @@ final class TestWorker
             alsoPerRequest: self::objectsOf($services) + ['user' => self::usersOf($services['auth'] ?? null)],
         );
 
-        // A user the test itself gave to a service is no capture of the request's.
-        foreach ($this->usersKeptBefore as $alias => $kept) {
-            $captures[$alias] = array_diff_key($captures[$alias] ?? [], $kept);
-        }
-
-        $captures = array_filter($captures);
-
         if ($captures !== []) {
             $this->captures[$this->request] = $captures;
         }
 
         $wired = $this->wiredOf($services);
         $this->replayed = $this->changesOf($wired, $services) + $this->changesByTest;
+        $this->dropOverwritten($services);
         $request = $this->context;
 
         $this->switchContext(
@@ -305,6 +302,10 @@ final class TestWorker
             $copy = $this->forTest($alias, $service);
             $this->app->instance($alias, $copy);
             $this->untouched[$copy] = ServiceChanges::snapshot($copy);
+
+            if (isset($this->asBuilt[$service])) {
+                $this->asBuilt[$copy] = $this->asBuilt[$service];
+            }
         }
 
         $this->copySession($services['session'] ?? null);
@@ -519,7 +520,12 @@ final class TestWorker
 
     private function droppedByTest(string $alias): void
     {
-        unset($this->servicesByTest[$alias], $this->changesByTest[$alias], $this->replayed[$alias]);
+        unset(
+            $this->servicesByTest[$alias],
+            $this->changesOfOwn[$alias],
+            $this->changesByTest[$alias],
+            $this->replayed[$alias],
+        );
     }
 
     /**
@@ -538,12 +544,25 @@ final class TestWorker
             if (! isset($wired[$alias])) {
                 if (! $this->served || ($this->untouched[$service] ?? null) !== ServiceChanges::snapshot($service)) {
                     $this->servicesByTest[$alias] = new ServiceState($service);
+
+                    if (isset($this->asBuilt[$service])) {
+                        $this->changesOfOwn[$alias] = ServiceChanges::since(
+                            $this->asBuilt[$service],
+                            $service,
+                            $answersForOneRequest,
+                        );
+                    }
                 }
 
                 continue;
             }
 
-            unset($this->servicesByTest[$alias]);
+            // One that got hold of an auth manager or the like since the last request.
+            if (isset($this->servicesByTest[$alias], $this->changesOfOwn[$alias])) {
+                $this->changesByTest[$alias] = $this->changesOfOwn[$alias];
+            }
+
+            unset($this->servicesByTest[$alias], $this->changesOfOwn[$alias]);
 
             // One that extend() has put there is made again by the extender.
             $before = $this->untouched[$service] ?? null;
@@ -553,6 +572,43 @@ final class TestWorker
                 $this->changesByTest[$alias] = ($this->changesByTest[$alias] ?? null)?->with($changes) ?? $changes;
             }
         }
+    }
+
+    /**
+     * What the test wrote to a service holds until a request writes over it: the requests after that one get the
+     * service as the container builds it, as in a worker. Values a service read for the test, such as settings from the
+     * database, would hide what the request saved.
+     *
+     * @param  array<string, object>  $services  by alias, all the request holds
+     */
+    private function dropOverwritten(array $services): void
+    {
+        $answersForOneRequest = $this->answersForOneRequest($services);
+
+        foreach (array_intersect_key($this->servicesByTest, $this->changesOfOwn) as $alias => $state) {
+            $left = $this->changesOfOwn[$alias]->outlasting(
+                $this->given[$alias],
+                ServiceChanges::snapshot($state->service),
+                $answersForOneRequest,
+            );
+
+            $state->take($left?->values() ?? $this->asBuilt[$state->service], only: $left === null);
+            $this->changesOfOwn[$alias] = $left;
+        }
+
+        $this->changesOfOwn = array_filter($this->changesOfOwn);
+
+        foreach (array_intersect_key($this->changesByTest, $services) as $alias => $changes) {
+            if (isset($this->untouched[$services[$alias]])) {
+                $this->changesByTest[$alias] = $changes->outlasting(
+                    $this->untouched[$services[$alias]],
+                    ServiceChanges::snapshot($services[$alias]),
+                    $answersForOneRequest,
+                );
+            }
+        }
+
+        $this->changesByTest = array_filter($this->changesByTest);
     }
 
     /**
@@ -631,20 +687,6 @@ final class TestWorker
             'auth guard' => self::guardsOf($services['auth'] ?? null),
             'session store' => ($services['session'] ?? null)?->getDrivers() ?? [],
         ];
-    }
-
-    /**
-     * Where shared services hold one of the users.
-     *
-     * @param  array<string, Authenticatable>  $users
-     * @return array<string, array<string, string>> by alias, the path to the user => 'user'
-     */
-    private function capturesOfUsers(array $users): array
-    {
-        return $users === [] ? [] : array_filter(array_map(
-            static fn (array $captures): array => array_intersect($captures, ['user']),
-            $this->app->perRequestCaptures(alsoPerRequest: ['user' => $users]),
-        ));
     }
 
     /**

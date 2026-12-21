@@ -9,8 +9,21 @@ class Author
 {
     public string $prefix = '';
 
+    /** @var list<string> */
+    private array $items = [];
+
     public function __construct(private readonly Factory $auth)
     {
+    }
+
+    public function add(string $item): void
+    {
+        $this->items[] = $item;
+    }
+
+    public function items(): string
+    {
+        return implode(',', $this->items);
     }
 
     public function name(): string

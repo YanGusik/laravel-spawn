@@ -77,6 +77,15 @@ class AuthTest extends TestCase
         $this->actingAs($this->user('eve'))->get('/author')->assertContent('by eve');
     }
 
+    public function test_private_properties_of_such_a_service_written_by_the_test_reach_every_request(): void
+    {
+        app(Author::class)->add('book');
+
+        $this->get('/author/items')->assertContent('book');
+        app(Author::class)->add('pen');
+        $this->get('/author/items')->assertContent('book,pen');
+    }
+
     public function test_the_test_can_choose_the_guard_a_request_left(): void
     {
         config(['auth.guards.second' => ['driver' => 'session', 'provider' => 'users']]);

@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- A `#[Scoped]` class no provider registers was built twice in the first request of a worker that asked for it, and the first object stayed in the container for the worker's life
 - A queued listener and an event with `ShouldDispatchAfterCommit` ended the request with a 500: `AsyncDispatcher` was registered without the queue and transaction manager resolvers Laravel gives its own dispatcher
 - `async.diagnostics` and `async:audit` no longer read a property hook as something the service holds
 - Fakes and recordings of `Http` and `Process` outlived the application outside async mode, so one test of a suite saw those of the tests before it: the state sat in the root context under one key for every factory. It is now each factory's own
