@@ -3,6 +3,7 @@
 namespace Spawn\Laravel\Testing;
 
 use Async\Context;
+use Illuminate\Support\Arr;
 
 /**
  * A value kept in the request's context under one key, of which the test's own writes reach every request it sends
@@ -42,6 +43,17 @@ final class WrittenValue
 
         if ($this->byTest !== null) {
             $request->set($this->key, $this->byTest, replace: true);
+        }
+    }
+
+    /**
+     * Take in that the test has just written the item under $path, in dot notation, though the value may be the one the
+     * last request left there.
+     */
+    public function writtenByTest(string $path): void
+    {
+        if (is_array($this->left)) {
+            Arr::forget($this->left, $path);
         }
     }
 

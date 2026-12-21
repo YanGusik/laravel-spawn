@@ -36,6 +36,16 @@ class DefectsTest extends TestCase
         $this->actingAs($this->user('ann'))->get('/broken/whoami/fail');
     }
 
+    public function test_a_singleton_that_kept_the_user(): void
+    {
+        $this->actingAs($this->user('ann'))->get('/broken/kept-user')->assertSee('ann');
+    }
+
+    public function test_a_singleton_a_request_replaced_with_an_object_of_its_own(): void
+    {
+        $this->get('/broken/replaced')->assertOk();
+    }
+
     public function test_a_transaction_nobody_committed(): void
     {
         $this->post('/broken/orders', ['item' => 'book'])->assertOk();

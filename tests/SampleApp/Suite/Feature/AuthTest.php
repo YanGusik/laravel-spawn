@@ -5,6 +5,8 @@ namespace Spawn\Laravel\Tests\SampleApp\Suite\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Spawn\Laravel\Tests\SampleApp\App\Author;
+use Spawn\Laravel\Tests\SampleApp\App\Guard;
 use Spawn\Laravel\Tests\SampleApp\Suite\TestCase;
 
 class AuthTest extends TestCase
@@ -60,6 +62,26 @@ class AuthTest extends TestCase
 
         $this->get("/once/$ann->id")->assertSee('ann');
         $this->actingAs(Auth::user())->get('/whoami')->assertSee('ann');
+    }
+
+    public function test_a_service_built_with_the_auth_manager_answers_for_each_request(): void
+    {
+        $this->assertSame('nobody', app(Author::class)->name());
+        $this->actingAs($this->user('ann'))->get('/author')->assertContent('ann');
+
+        $this->actingAs($this->user('bob'));
+        $this->assertSame('bob', app(Author::class)->name());
+
+        app(Author::class)->prefix = 'by ';
+        $this->get('/author')->assertContent('by bob');
+    }
+
+    public function test_acting_as_follows_the_default_guard_a_request_left(): void
+    {
+        config(['auth.guards.second' => ['driver' => 'session', 'provider' => 'users']]);
+
+        $this->actingAs($this->user('ann'), Guard::Second)->get('/second')->assertSee('ann');
+        $this->actingAs($this->user('bob'))->get('/dashboard')->assertSee('Hello bob');
     }
 
     public function test_the_token_is_checked_outside_the_testing_environment(): void

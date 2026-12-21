@@ -82,6 +82,9 @@ class AsyncApplication extends Application
      */
     private array $replacedInstances = [];
 
+    /** @var array<string, true> those of $replacedInstances a test replaced, between its requests */
+    private array $replacedByTest = [];
+
     /**
      * async.diagnostics as read when async mode started: whether a shared service replaced
      * from inside a request is reported.
@@ -268,6 +271,16 @@ class AsyncApplication extends Application
             return;
         }
 
+        if ($this->betweenRequests) {
+            // The object the test's context holds is decorated too, as the resolved one is in any test.
+            $key = $this->perRequestKey($alias) ?? $alias;
+            $held = RequestContext::current()->find($key);
+
+            if (is_object($held)) {
+                RequestContext::current()->set($key, $closure($held, $this), replace: true);
+            }
+        }
+
         if (! isset($this->instances[$alias]) || ! $this->isScopedAlias($alias)) {
             parent::extend($abstract, $closure);
 
@@ -389,6 +402,10 @@ class AsyncApplication extends Application
         if ($this->betweenRequests || $context === root_context()) {
             $this->replacedInstances[$alias] = true;
 
+            if ($this->betweenRequests) {
+                $this->replacedByTest[$alias] = true;
+            }
+
             return parent::instance($abstract, $instance);
         }
 
@@ -421,6 +438,7 @@ class AsyncApplication extends Application
 
         $this->reportSharedReplacement($alias);
         $this->replacedInstances[$alias] = true;
+        unset($this->replacedByTest[$alias]);
 
         return parent::instance($abstract, $instance);
     }
@@ -495,6 +513,18 @@ class AsyncApplication extends Application
     /**
      * Drop the object instance() put in, from the request when called inside one.
      */
+    /**
+     * What bind() and its kin call for the instance they put out of date.
+     */
+    protected function dropStaleInstances($abstract)
+    {
+        if ($this->betweenRequests) {
+            $this->forgetInstance($abstract);
+        }
+
+        parent::dropStaleInstances($abstract);
+    }
+
     public function forgetInstance($abstract)
     {
         $alias = $this->getAlias($abstract);
@@ -524,7 +554,7 @@ class AsyncApplication extends Application
             }
         }
 
-        unset($this->replacedInstances[$alias], $this->syncScopedInstances[$alias]);
+        unset($this->replacedInstances[$alias], $this->replacedByTest[$alias], $this->syncScopedInstances[$alias]);
 
         parent::forgetInstance($abstract);
     }
@@ -1130,28 +1160,29 @@ class AsyncApplication extends Application
      * lazily built singleton captures. Asked before either, the answer is empty and says
      * nothing about the application.
      *
-     * @param  bool  $exceptReplaced  leave out what only the services instance() replaced hold, as a test does with a
-     *   mock or a fake, which records the objects it is given
+     * @param  bool  $exceptTestDoubles  leave out what only a service the test replaced holds: a mock or a fake records
+     *   the objects it is given
+     * @param  array<string, object[]>  $alsoPerRequest  name => objects of the request the container does not know
      * @return array<string, array<string, string>> shared alias => (path to the captured
      *   object => the per-request alias it serves)
      */
-    public function perRequestCaptures(bool $exceptReplaced = false): array
+    public function perRequestCaptures(bool $exceptTestDoubles = false, array $alsoPerRequest = []): array
     {
-        $identity = $this->perRequestIdentity();
+        $identity = $this->perRequestIdentity() + $alsoPerRequest;
 
         if ($identity === []) {
             return [];
         }
 
-        $replaced = $exceptReplaced
-            ? array_filter(array_intersect_key($this->instances, $this->replacedInstances), is_object(...))
+        $doubles = $exceptTestDoubles
+            ? array_filter(array_intersect_key($this->instances, $this->replacedByTest), is_object(...))
             : [];
-        $audit = PerRequestCaptureAudit::against($identity, [$this, ...array_values($replaced)]);
+        $audit = PerRequestCaptureAudit::against($identity, [$this, ...array_values($doubles)]);
         $found = [];
 
         foreach ($this->instances as $alias => $instance) {
             if (! is_object($instance) || $instance === $this || $audit->isPerRequest($instance)
-                || isset($replaced[$alias])) {
+                || isset($doubles[$alias])) {
                 continue;
             }
 
@@ -1163,6 +1194,14 @@ class AsyncApplication extends Application
         }
 
         return $found;
+    }
+
+    /**
+     * Whether a per-request service was built with another one inside, and so answers for one request only.
+     */
+    public function holdsPerRequest(object $service): bool
+    {
+        return PerRequestCaptureAudit::against($this->perRequestIdentity(), [$this])->capturesIn($service) !== [];
     }
 
     /**

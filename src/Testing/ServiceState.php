@@ -11,9 +11,10 @@ use ReflectionProperty;
 /**
  * A per-request service the test made its own, and what the test had made of it when it sent a request.
  *
- * Every request gets the object itself, so that the test sees in the variable it holds what the request did; before
- * each one its properties are set back, so that no request sees what another did. Objects inside the service are set
- * back by identity alone: one that a request changed stays changed.
+ * A request gets the object itself, so that the test sees in the variable it holds what the request did; before each
+ * request its properties are set back, so that none sees what another did. Objects inside the service are set back by
+ * identity alone: one that a request changed stays changed. A service with a per-request service of the test inside
+ * goes to the request as a copy, see {@see TestWorker}.
  */
 final class ServiceState
 {

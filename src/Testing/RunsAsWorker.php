@@ -7,6 +7,8 @@ use Illuminate\Support\Env;
 use LogicException;
 use Spawn\Laravel\Foundation\AsyncApplication;
 
+use function Illuminate\Support\enum_value;
+
 /**
  * Runs an application's feature tests against the application booted as a worker, one request at a time.
  *
@@ -71,6 +73,11 @@ trait RunsAsWorker
 
     public function call($method, $uri, $parameters = [], $cookies = [], $files = [], $server = [], $content = null)
     {
+        if ($this->testWorker === null && Env::get('ASYNC_TEST_WORKER', true)) {
+            throw new LogicException(static::class.' uses RunsAsWorker, and its application was not booted as a '
+                .'worker: a refreshApplication() of the test case itself hides the one of the trait.');
+        }
+
         try {
             $response = parent::call($method, $uri, $parameters, $cookies, $files, $server, $content);
         } finally {
@@ -97,8 +104,8 @@ trait RunsAsWorker
 
         if ($lines !== []) {
             $this->fail("A shared service keeps an object of a request. In a worker it answers every later request "
-                ."with it:\n".implode("\n", $lines)."\nResolve the object when it is needed, or register the service with "
-                .'scoped(). A service that is right to keep it goes into $allowedCaptures of the test case.');
+                ."with it:\n".implode("\n", $lines)."\nResolve the object when it is needed, or register the service "
+                .'with scoped(). A service that is right to keep it goes into $allowedCaptures of the test case.');
         }
     }
 
@@ -106,7 +113,7 @@ trait RunsAsWorker
     {
         parent::be($user, $guard);
 
-        $this->testWorker?->signedIn($guard ?? $this->app->make('auth')->getDefaultDriver());
+        $this->testWorker?->signedIn((string) enum_value($guard ?? $this->app->make('auth')->getDefaultDriver()));
 
         return $this;
     }

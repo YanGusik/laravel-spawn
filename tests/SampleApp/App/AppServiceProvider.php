@@ -11,10 +11,12 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->scoped(Tenant::class);
+        $this->app->scoped(Author::class);
         $this->app->bind(Gateway::class, fn () => throw new \LogicException('The real gateway is not for tests'));
 
         // The defect: one object per worker keeps the auth manager of the request that built it.
         $this->app->singleton(CurrentUser::class, fn ($app) => new CurrentUser($app['auth']));
+        $this->app->singleton(KeptUser::class);
 
         $this->app->make('config')->set('auth.providers.users.model', User::class);
     }

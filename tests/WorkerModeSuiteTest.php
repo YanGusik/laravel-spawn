@@ -60,12 +60,13 @@ class WorkerModeSuiteTest extends TestCase
     {
         [$code, $output] = $this->runSuite('Defects', ['ASYNC_TEST_WORKER' => 'false']);
         $this->assertSame(0, $code, $output);
-        $this->assertStringContainsString('OK (4 tests', $output);
+        $this->assertStringContainsString('OK (6 tests', $output);
 
         [$code, $output] = $this->runSuite('Defects');
         $this->assertSame(1, $code, $output);
-        $this->assertStringContainsString('Tests: 4, Assertions: 7, Failures: 4.', $output);
+        $this->assertStringContainsString('Tests: 6, Assertions: 9, Failures: 6.', $output);
         $this->assertStringContainsString("CurrentUser holds the per-request 'auth' in ->auth", $output);
+        $this->assertStringContainsString("KeptUser holds the per-request 'user' in ->user", $output);
     }
 
     /**

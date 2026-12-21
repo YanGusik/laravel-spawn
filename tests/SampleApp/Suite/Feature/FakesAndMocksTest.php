@@ -104,6 +104,39 @@ class FakesAndMocksTest extends TestCase
         $this->get('/tenant')->assertSee('none');
     }
 
+    #[TestWith(['bind'])]
+    #[TestWith(['scoped'])]
+    #[TestWith(['singleton'])]
+    public function test_a_service_the_test_had_resolved_can_be_bound_anew(string $method): void
+    {
+        app(Tenant::class);
+
+        app()->$method(Tenant::class, function () {
+            $tenant = new Tenant();
+            $tenant->name = 'bound by the test';
+
+            return $tenant;
+        });
+
+        $this->get('/tenant')->assertSee('bound by the test');
+        $this->get('/tenant')->assertSee('bound by the test');
+    }
+
+    public function test_a_service_the_test_had_resolved_can_be_extended(): void
+    {
+        app(Tenant::class);
+
+        app()->extend(Tenant::class, function (Tenant $tenant) {
+            $tenant->name .= 'extended';
+
+            return $tenant;
+        });
+
+        $this->assertSame('extended', app(Tenant::class)->name);
+        $this->get('/tenant')->assertContent('extended');
+        $this->get('/tenant')->assertContent('extended');
+    }
+
     public function test_scoped_instances_can_be_forgotten(): void
     {
         app(Tenant::class)->name = 'resolved';

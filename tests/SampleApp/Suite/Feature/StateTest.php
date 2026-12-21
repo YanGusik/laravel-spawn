@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\URL;
 use Spawn\Laravel\Tests\SampleApp\App\Tenant;
 use Spawn\Laravel\Tests\SampleApp\Suite\TestCase;
 
+use function Illuminate\Support\defer;
+
 class StateTest extends TestCase
 {
     public function test_session_data_reaches_the_request_and_comes_back(): void
@@ -90,5 +92,26 @@ class StateTest extends TestCase
     public function test_redirects_are_followed(): void
     {
         $this->followingRedirects()->get('/dashboard')->assertOk()->assertSee('login form');
+    }
+
+    public function test_what_the_test_deferred_runs_once(): void
+    {
+        $runs = 0;
+        defer(function () use (&$runs): void {
+            $runs++;
+        });
+
+        $this->get('/whoami');
+        $this->get('/whoami');
+
+        $this->assertSame(1, $runs);
+    }
+
+    public function test_the_root_url_forced_after_a_request_reaches_named_routes(): void
+    {
+        $this->from('/login')->post('/login');
+        URL::forceRootUrl('http://shop.test');
+
+        $this->assertSame('http://shop.test/login', route('login'));
     }
 }

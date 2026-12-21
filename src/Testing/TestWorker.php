@@ -9,7 +9,6 @@ use Closure;
 use Illuminate\Auth\AuthManager;
 use Illuminate\Cache\CacheManager;
 use Illuminate\Contracts\Auth\Authenticatable;
-use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Routing\ResponseFactory;
 use Illuminate\Database\Connection;
 use Illuminate\Events\NullDispatcher;
@@ -21,23 +20,29 @@ use Illuminate\Routing\UrlGenerator;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Session\SessionManager;
+use Illuminate\Support\Defer\DeferredCallbackCollection;
 use LogicException;
 use ReflectionObject;
+use ReflectionProperty;
 use Spawn\Laravel\Auth\AsyncAuthManager;
 use Spawn\Laravel\Cache\AsyncArrayStore;
 use Spawn\Laravel\Config\AsyncConfig;
 use Spawn\Laravel\Database\TransactionSweep;
 use Spawn\Laravel\Foundation\AsyncApplication;
 use Spawn\Laravel\Foundation\FacadeCache;
+use Spawn\Laravel\Foundation\ManagerRegistrations;
 use Spawn\Laravel\Foundation\RequestContext;
 use Spawn\Laravel\Foundation\ScopedService;
 use Spawn\Laravel\Foundation\WorkerBootstrap;
 use Spawn\Laravel\Http\Client\AsyncHttpFactory;
+use Spawn\Laravel\Log\RequestLogContext;
 use Spawn\Laravel\Permission\AsyncPermissionRegistrar;
 use Spawn\Laravel\Process\AsyncProcessFactory;
 use Spawn\Laravel\Routing\AsyncRouter;
 use Spawn\Laravel\Translation\AsyncTranslator;
 use Spawn\Laravel\View\AsyncViewFactory;
+use stdClass;
+use Traversable;
 use WeakMap;
 
 use function Async\await_all;
@@ -62,7 +67,8 @@ use function Async\timeout;
  * - what the test wrote, and not what the request before it wrote: configuration, locale, View::share(), the
  *   permission team, the users put on the guards, and the per-request services the test resolved before its first
  *   request or changed later. Those stay the very objects the test holds, set back before each request to what the test
- *   made of them;
+ *   made of them. One built with the auth manager or the session inside goes as a copy with the request's own there,
+ *   and only if the test changed it;
  * - the session's data, whoever wrote it, as a browser's cookie would bring it;
  * - everything else built anew.
  *
@@ -94,7 +100,9 @@ final class TestWorker
 
     private bool $serving = false;
 
-    /** @var list<WrittenValue> */
+    private readonly WrittenValue $config;
+
+    /** @var list<WrittenValue> $config among them */
     private array $values;
 
     /** @var array<string, Authenticatable> by guard, the users the test put there */
@@ -141,8 +149,10 @@ final class TestWorker
         $this->untouched = new WeakMap();
         $this->guarded = new WeakMap();
         $this->coroutine = current_coroutine();
+        $this->config = new WrittenValue(AsyncConfig::CTX_KEY, $app->make('config')->all());
         $this->values = [
-            new WrittenValue(AsyncConfig::CTX_KEY, $app->make('config')->all()),
+            $this->config,
+            new WrittenValue(RequestLogContext::KEY),
             new WrittenValue(AsyncTranslator::CTX_KEY),
             new WrittenValue(AsyncTranslator::CTX_FALLBACK),
             new WrittenValue(AsyncViewFactory::CTX_KEY),
@@ -195,12 +205,18 @@ final class TestWorker
         $this->context->set(ScopedService::REQUEST, $request);
         $this->request = $request->method().' '.$request->getPathInfo();
 
-        foreach ($this->servicesByTest as $alias => $state) {
-            $this->app->instance($alias, $state->restore($request));
-        }
+        $byTest = array_map(
+            static fn (ServiceState $state): object => $state->restore($request),
+            $this->servicesByTest,
+        );
+        $wired = $this->placeUnwired($byTest, $services);
 
         $this->copySession($services['session'] ?? null);
         $this->copyAuth($services['auth'] ?? null, $this->usersByTest);
+        $this->placeWired($wired, $services);
+
+        // What the test deferred runs once, after this request.
+        unset($this->servicesByTest[DeferredCallbackCollection::class]);
 
         $this->served = true;
         $this->transactionFloor = $this->transactionLevels();
@@ -234,13 +250,20 @@ final class TestWorker
 
         TransactionSweep::afterRequest($this->app, $floor);
 
-        $captures = $this->app->perRequestCaptures(exceptReplaced: true);
+        $services = $this->app->perRequestInstances();
+        $captures = $this->app->perRequestCaptures(
+            exceptTestDoubles: true,
+            alsoPerRequest: [
+                'user' => array_values(self::usersOf($services['auth'] ?? null)),
+                'auth guard' => array_values(self::guardsOf($services['auth'] ?? null)),
+                'session' => array_values(($services['session'] ?? null)?->getDrivers() ?? []),
+            ],
+        );
 
         if ($captures !== []) {
             $this->captures[$this->request] = $captures;
         }
 
-        $services = $this->app->perRequestInstances();
         $request = $this->context;
 
         $this->switchContext(
@@ -253,13 +276,17 @@ final class TestWorker
 
         // One of the test's own that the request dropped is the test's still.
         $services += array_map(static fn (ServiceState $state): object => $state->service, $this->servicesByTest);
+        $forTest = [];
 
         foreach (self::ownServices($services) as $alias => $service) {
-            $this->app->instance($alias, $this->forTest($alias, $service));
+            $forTest[$alias] = $this->forTest($alias, $service);
         }
+
+        $wired = $this->placeUnwired($forTest, $services);
 
         $this->copySession($services['session'] ?? null);
         $this->copyAuth($services['auth'] ?? null, self::usersOf($services['auth'] ?? null));
+        $this->placeWired($wired, $services);
 
         $services = $this->app->perRequestInstances();
         $this->usersLeft = self::usersOf($services['auth'] ?? null);
@@ -319,31 +346,44 @@ final class TestWorker
 
     /**
      * Wait for the coroutines the request started and did not wait for: once the next context is in place they would
-     * read it instead of their own request's.
+     * read it instead of their own request's. Those they start in turn are waited for as well.
      */
     private function finishLeftovers(): void
     {
-        $left = array_filter(
-            get_coroutines(),
-            fn (Coroutine $c): bool => $c !== $this->coroutine && ! isset($this->coroutinesBefore[$c->getId()]),
-        );
+        $deadline = null;
 
-        if ($left === []) {
-            return;
-        }
+        while (($left = $this->leftovers()) !== []) {
+            $deadline ??= timeout(self::LEFTOVER_TIMEOUT_MS);
 
-        try {
-            // A failure of theirs is theirs: the request has been answered.
-            await_all($left, timeout(self::LEFTOVER_TIMEOUT_MS));
-        } catch (OperationCanceledException) {
-            foreach ($left as $coroutine) {
-                if (! $coroutine->isCompleted()) {
+            try {
+                [, $failures] = await_all($left, $deadline);
+            } catch (OperationCanceledException) {
+                foreach ($this->leftovers() as $coroutine) {
                     error_log('[async] a coroutine the request started at '.$coroutine->getSpawnLocation()
                         .' was still running '.self::LEFTOVER_TIMEOUT_MS.' ms after the response; cancelled');
                     $coroutine->cancel();
                 }
+
+                return;
+            }
+
+            // The request has been answered, so they do not change the response.
+            foreach ($failures as $failure) {
+                error_log('[async] a coroutine the request did not wait for failed: '.$failure);
             }
         }
+    }
+
+    /**
+     * @return array<int, Coroutine> the coroutines started since the request began and still running
+     */
+    private function leftovers(): array
+    {
+        return array_filter(
+            get_coroutines(),
+            fn (Coroutine $c): bool => $c !== $this->coroutine && ! isset($this->coroutinesBefore[$c->getId()])
+                && ! $c->isCompleted(),
+        );
     }
 
     /**
@@ -420,7 +460,9 @@ final class TestWorker
 
     /**
      * Take in the per-request services the test made its own: every one it resolved before its first request, and later
-     * those it changed. The URL generator counts only when changed: Laravel's test case resolves it for every request.
+     * those it changed. One built with the test's auth manager or session inside counts only when changed, too: in a
+     * request it would answer for the test. The URL generator counts only when changed: Laravel's test case resolves it
+     * for every request.
      * One the context no longer holds was replaced or forgotten by the test.
      *
      * @param  array<string, object>  $services  by alias, what the test's context holds
@@ -430,12 +472,82 @@ final class TestWorker
         $this->servicesByTest = array_intersect_key($this->servicesByTest, $services);
 
         foreach (self::ownServices($services) as $alias => $service) {
-            $resolvedByTest = ! $this->served && ! $service instanceof UrlGenerator;
+            $resolvedByTest = ! $this->served && ! $service instanceof UrlGenerator
+                && ! $this->app->holdsPerRequest($service);
 
             if ($resolvedByTest || ($this->untouched[$service] ?? null) !== self::stateOf($service)) {
                 $this->servicesByTest[$alias] = new ServiceState($service);
             }
         }
+    }
+
+    /**
+     * Put into the current context those of $placed that hold no per-request service of $left, the context before it.
+     *
+     * @param  array<string, object>  $placed  by alias
+     * @param  array<string, object>  $left  by alias
+     * @return array<string, object> the others, which wait for the auth manager and the session of this context
+     */
+    private function placeUnwired(array $placed, array $left): array
+    {
+        $wired = array_filter($placed, static fn (object $service): bool => self::wiring($service, $left) !== []);
+
+        foreach (array_diff_key($placed, $wired) as $alias => $service) {
+            $this->app->instance($alias, $service);
+        }
+
+        return $wired;
+    }
+
+    /**
+     * Put into the current context a copy of each service, with this context's auth manager, session and the like in
+     * the place of those it was built with. One that cannot be cloned goes as it is.
+     *
+     * @param  array<string, object>  $wired  by alias, what placeUnwired() returned
+     * @param  array<string, object>  $left  by alias
+     */
+    private function placeWired(array $wired, array $left): void
+    {
+        foreach ($wired as $alias => $service) {
+            $wiring = (new ReflectionObject($service))->isCloneable() ? self::wiring($service, $left) : [];
+
+            foreach ($wiring as $class => $properties) {
+                $service = Closure::bind(
+                    static fn (object $service, array $with): object => clone($service, $with),
+                    null,
+                    $class,
+                )($service, array_map($this->app->make(...), $properties));
+            }
+
+            $this->app->instance($alias, $service);
+        }
+    }
+
+    /**
+     * @param  array<string, object>  $services  by alias
+     * @return array<class-string, array<string, string>> by declaring class: the property => the alias of the
+     *   per-request service in it
+     */
+    private static function wiring(object $service, array $services): array
+    {
+        $wiring = [];
+
+        for ($class = new ReflectionObject($service); $class !== false; $class = $class->getParentClass()) {
+            foreach ($class->getProperties() as $property) {
+                if ($property->getDeclaringClass()->getName() !== $class->getName() || $property->isStatic()
+                    || $property->isVirtual() || ! $property->isInitialized($service)) {
+                    continue;
+                }
+
+                $alias = array_search($property->getRawValue($service), $services, true);
+
+                if ($alias !== false) {
+                    $wiring[$class->getName()][$property->getName()] = $alias;
+                }
+            }
+        }
+
+        return $wiring;
     }
 
     /**
@@ -445,12 +557,24 @@ final class TestWorker
     {
         $isTests = ($this->servicesByTest[$alias] ?? null)?->service === $service;
 
-        return $isTests || ! (new ReflectionObject($service))->isCloneable() ? $service : clone $service;
+        if ($isTests || ! (new ReflectionObject($service))->isCloneable()) {
+            return $service;
+        }
+
+        $copy = clone $service;
+
+        if ($copy instanceof UrlGenerator) {
+            // Drops the route generator, which builds its links through the generator it was made by.
+            $copy->setRequest($this->app->make('request'));
+        }
+
+        return $copy;
     }
 
     /**
-     * An object's own properties and those of the objects in them, which is where a collection keeps its items. For the
-     * URL generator, without what it caches from its request: only what somebody set on it counts.
+     * An object's own properties and the items of the collections in them. Any other object in it counts by identity:
+     * an auth manager inside changes with every sign-in, and the service has not been written to. For the URL
+     * generator, without what it caches from its request: only what somebody set on it counts.
      *
      * @return array<string, mixed>
      */
@@ -466,7 +590,7 @@ final class TestWorker
         }
 
         foreach ($state as $value) {
-            if (is_object($value) && ! $value instanceof Container && ! $value instanceof Closure) {
+            if ($value instanceof Traversable || $value instanceof stdClass) {
                 $state[] = (array) $value;
             }
         }
@@ -480,6 +604,8 @@ final class TestWorker
             return;
         }
 
+        ManagerRegistrations::seed($this->app->make('session'), $manager);
+
         foreach ($manager->getDrivers() as $name => $store) {
             $fresh = $this->app->make('session')->driver($name);
             $attributes = $store->all();
@@ -490,6 +616,7 @@ final class TestWorker
             })->call($fresh);
 
             $fresh->setId($store->getId());
+            $fresh->setRequestOnHandler($this->app->make('request'));
 
             if ($store->getHandler() instanceof ArraySessionHandler) {
                 $fresh->setHandler($store->getHandler());
@@ -503,6 +630,7 @@ final class TestWorker
     public function signedIn(string $guard): void
     {
         unset($this->usersLeft[$guard]);
+        $this->config->writtenByTest('auth.defaults.guard');
     }
 
     /**
@@ -517,9 +645,8 @@ final class TestWorker
             return;
         }
 
-        (static function (string $path): void {
-            static::$neverVerify = array_values(array_diff(static::$neverVerify, [$path]));
-        })->bindTo(null, PreventRequestForgery::class)(self::EVERY_PATH);
+        $skipped = new ReflectionProperty(PreventRequestForgery::class, 'neverVerify');
+        $skipped->setValue(null, array_values(array_diff($skipped->getValue(), [self::EVERY_PATH])));
     }
 
     /**
@@ -577,19 +704,23 @@ final class TestWorker
      */
     private static function usersOf(?object $manager): array
     {
-        if (! $manager instanceof AuthManager) {
-            return [];
-        }
-
         $users = [];
 
-        foreach ((fn (): array => $this->guards)->call($manager) as $name => $guard) {
+        foreach (self::guardsOf($manager) as $name => $guard) {
             if (method_exists($guard, 'hasUser') && $guard->hasUser()) {
                 $users[$name] = $guard->user();
             }
         }
 
         return array_filter($users);
+    }
+
+    /**
+     * @return array<string, object> by name, the guards the manager has built
+     */
+    private static function guardsOf(?object $manager): array
+    {
+        return $manager instanceof AuthManager ? (fn (): array => $this->guards)->call($manager) : [];
     }
 
     /**

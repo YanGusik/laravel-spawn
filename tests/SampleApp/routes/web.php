@@ -8,8 +8,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Route;
+use Spawn\Laravel\Tests\SampleApp\App\Author;
 use Spawn\Laravel\Tests\SampleApp\App\CurrentUser;
 use Spawn\Laravel\Tests\SampleApp\App\Gateway;
+use Spawn\Laravel\Tests\SampleApp\App\KeptUser;
 use Spawn\Laravel\Tests\SampleApp\App\Order;
 use Spawn\Laravel\Tests\SampleApp\App\OrderMail;
 use Spawn\Laravel\Tests\SampleApp\App\OrderPlaced;
@@ -85,6 +87,9 @@ Route::get('/settings/change', function () {
     return config('app.note');
 });
 
+Route::get('/author', fn (Author $author) => $author->name());
+Route::get('/second', fn () => Auth::user()->name)->middleware('auth:second');
+
 Route::get('/tenant', fn (Tenant $tenant) => $tenant->name ?? 'none');
 Route::get('/tenant/{name}', function (Tenant $tenant, string $name) {
     $tenant->name = $name;
@@ -112,6 +117,12 @@ Route::get('/spawn/audit', function () {
 
 // Defects only a worker has.
 Route::get('/broken/whoami', fn (CurrentUser $user) => $user->name() ?? 'guest');
+Route::get('/broken/kept-user', fn (KeptUser $kept) => ($kept->user ??= Auth::user())->name);
+Route::get('/broken/replaced', function () {
+    app()->instance(CurrentUser::class, new CurrentUser(app('auth')));
+
+    return 'replaced';
+});
 Route::get('/broken/whoami/fail', fn (CurrentUser $user) => throw new RuntimeException('after '.$user->name()));
 Route::post('/broken/orders', function (Request $request) {
     DB::beginTransaction();

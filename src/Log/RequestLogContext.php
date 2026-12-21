@@ -18,7 +18,7 @@ use Spawn\Laravel\Foundation\RequestContext;
  */
 final class RequestLogContext
 {
-    private const KEY = 'spawn.log.context';
+    public const KEY = 'spawn.log.context';
 
     /**
      * @return array<string, mixed>

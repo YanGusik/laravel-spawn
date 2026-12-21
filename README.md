@@ -151,18 +151,19 @@ made of those is hardly covered.
 
 It needs TrueAsync PHP and `bootstrap/app.php` returning an `AsyncApplication`. With
 `ASYNC_TEST_WORKER=false` in the environment the suite runs the ordinary way: a test that passes so and
-fails in worker mode has met a defect of worker mode. Pest, `--parallel` and `php artisan test` work as usual;
+fails in worker mode has met a defect of worker mode, or one of the limits below. Pest, `--parallel` and `php artisan test` work as usual;
 tests that extend PHPUnit's own `TestCase` are not affected.
 
 **What a test may expect.** Every request gets per-request state of its own, as in a worker. What the
 *test* sets reaches all its requests: `actingAs()`, `withSession()`, fakes, `mock()`, `instance()`,
 `config()`, the locale, `travelTo()`. What a *request* sets ends with it, except for the session. After
 a response the test sees what the request left: `Auth::user()`, `assertAuthenticated()`, session
-assertions. A service the test resolves only then is a copy of the request's, and an auth guard or a
-session store kept in a variable from before the request does not follow it: ask `Auth` or `session()` again.
+assertions. A service the test resolves only then is a copy of the request's. An auth guard, a session store
+or a service built with one, kept in a variable from before the request, does not follow it: ask the
+container again.
 
-**A test also fails** when, after a request, a shared service holds an object of that request, even if
-the response was right. Name a service that is right to do so in the test case:
+**A test also fails** when, after a request, a shared service holds an object of that request, such as
+its user, session or `Request`, even if the response was right. Name a service that is right to do so in the test case:
 
 ```php
 protected array $allowedCaptures = [\App\Services\Audited::class];
@@ -170,17 +171,21 @@ protected array $allowedCaptures = [\App\Services\Audited::class];
 
 **Limits**
 
+- Every test boots its own application, as in Laravel. What else a service keeps of a request, such as a
+  user's id, a locale, a static property or a variable captured by a closure, shows only in a test that
+  sends two different requests.
 - `RefreshDatabase` and `DatabaseTransactions` hold a transaction, and under the PDO pool a
   transaction belongs to one coroutine. The test and its requests share one; a coroutine the request
-  *spawns* does not, and its query throws. Such a test needs `DatabaseTruncation` and a database other
+  *spawns* does not, and its query throws (to stderr, if the request does not wait for the coroutine). Such a test needs `DatabaseTruncation` and a database other
   than `:memory:`.
 - A coroutine still running after the response is waited for, up to 5 seconds, then cancelled.
-- `config()` or `setLocale()` in the test with the very value the last request left goes unnoticed,
+- `config()`, `setLocale()` or `Log::withContext()` in the test with the very value the last request left goes unnoticed,
   and the next request starts without it.
+- `Inertia::share()` called in the test itself does not reach its requests.
 - The `array` cache store lives as long as the test, not the request, in place of a real store.
 - Artisan commands and queued jobs the test runs itself get the same application, in async mode.
-- An object inside a per-request service the test holds is not set back between requests, only the
-  service's own properties are.
+- Of a per-request service the test changed, a request gets the service's own properties and the items of
+  its collections. A change inside another object it holds may be missed, or stay after the request.
 
 ---
 
