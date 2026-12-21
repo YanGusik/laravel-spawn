@@ -2,227 +2,106 @@
 
 namespace Spawn\Laravel\Inertia;
 
-use Closure;
-use Illuminate\Contracts\Support\Arrayable;
-use Illuminate\Support\Arr;
-use Inertia\ProvidesInertiaProperties;
-use Inertia\Response;
 use Inertia\ResponseFactory;
 use Spawn\Laravel\Foundation\RequestContext;
+
+use function Async\root_context;
 
 /**
  * Coroutine-safe Inertia ResponseFactory.
  *
- * Before bootCompleted(): behaves like stock ResponseFactory.
- * After bootCompleted(): per-request state is stored in RequestContext.
+ * The factory is one object per worker, and Inertia keeps the state of a request in its
+ * properties: the shared props, the root view, the version, the history and URL settings.
+ * They are removed from this object in the constructor, so every read and write Inertia's
+ * own methods make falls through to `__get()` and `__set()` and lands in the state of the
+ * current request, which starts as a copy of what boot configured. A render that suspends
+ * therefore goes on with its own request's state. AsyncViewFactory works the same way.
  *
- * Isolated state: sharedProps, rootView, version, encryptHistory, urlResolver.
+ * The properties are taken from the installed ResponseFactory, so one that an Inertia
+ * upgrade adds is per request as well.
+ *
+ * Before bootCompleted(), and outside a request, the boot state itself answers.
  */
 class AsyncResponseFactory extends ResponseFactory
 {
     private const CTX_KEY = 'inertia.state';
 
-    /** The version a render in progress resolved before it built its Response. */
-    private const CTX_RENDERING_VERSION = 'inertia.rendering_version';
-
     private bool $async = false;
 
-    /**
-     * What boot configured, captured when async mode starts: each request starts from it.
-     * The properties themselves cannot serve, because render() swaps them.
-     *
-     * @var array{sharedProps: array, rootView: string, version: mixed, encryptHistory: ?bool, urlResolver: ?Closure}
-     */
-    private array $bootState;
+    /** What boot configured: property name => value. */
+    private \stdClass $bootState;
+
+    public function __construct()
+    {
+        $this->bootState = new \stdClass();
+
+        foreach ((new \ReflectionClass(ResponseFactory::class))->getProperties() as $property) {
+            if ($property->isStatic()) {
+                continue;
+            }
+
+            $name = $property->getName();
+            $this->bootState->$name = $this->$name;
+
+            unset($this->$name);
+        }
+    }
 
     public function bootCompleted(): void
     {
-        $this->bootState = [
-            'sharedProps' => $this->sharedProps,
-            'rootView' => $this->rootView,
-            'version' => $this->version,
-            'encryptHistory' => $this->encryptHistory,
-            'urlResolver' => $this->urlResolver,
-        ];
         $this->async = true;
-    }
-
-    private function getState(): array
-    {
-        $ctx = RequestContext::current();
-        $state = $ctx->find(self::CTX_KEY);
-
-        if ($state === null) {
-            $state = $this->bootState;
-            $ctx->set(self::CTX_KEY, $state);
-        }
-
-        return $state;
-    }
-
-    private function setState(string $key, mixed $value): void
-    {
-        $state = $this->getState();
-        $state[$key] = $value;
-        RequestContext::current()->set(self::CTX_KEY, $state, replace: true);
-    }
-
-    public function share($key, $value = null): void
-    {
-        if (! $this->async) {
-            parent::share($key, $value);
-            return;
-        }
-
-        $state = $this->getState();
-        $shared = $state['sharedProps'];
-
-        if (is_array($key)) {
-            $shared = array_merge($shared, $key);
-        } elseif ($key instanceof Arrayable) {
-            $shared = array_merge($shared, $key->toArray());
-        } elseif ($key instanceof ProvidesInertiaProperties) {
-            $shared = array_merge($shared, [$key]);
-        } else {
-            Arr::set($shared, $key, $value);
-        }
-
-        $this->setState('sharedProps', $shared);
-    }
-
-    public function getShared(?string $key = null, $default = null)
-    {
-        if (! $this->async) {
-            return parent::getShared($key, $default);
-        }
-
-        $shared = $this->getState()['sharedProps'];
-
-        if ($key) {
-            return Arr::get($shared, $key, $default);
-        }
-
-        return $shared;
-    }
-
-    public function flushShared()
-    {
-        if (! $this->async) {
-            parent::flushShared();
-            return;
-        }
-
-        $this->setState('sharedProps', []);
-    }
-
-    public function setRootView(string $name): void
-    {
-        if (! $this->async) {
-            parent::setRootView($name);
-            return;
-        }
-
-        $this->setState('rootView', $name);
     }
 
     public function getRootView(): string
     {
-        if (! $this->async) {
-            return $this->rootView;
-        }
-
-        return $this->getState()['rootView'];
+        return $this->rootView;
     }
 
-    public function version($version): void
+    /**
+     * @return mixed a reference into the state, so that Inertia's `Arr::set($this->sharedProps, …)`
+     *   writes in place
+     */
+    public function &__get(string $name)
     {
-        if (! $this->async) {
-            parent::version($version);
-            return;
-        }
+        $state = $this->state();
 
-        $this->setState('version', $version);
+        return $state->$name;
     }
 
-    public function getVersion(): string
+    public function __set(string $name, mixed $value): void
     {
-        if (! $this->async) {
-            return parent::getVersion();
-        }
-
-        $rendering = RequestContext::current()->find(self::CTX_RENDERING_VERSION);
-
-        if ($rendering !== null) {
-            return $rendering;
-        }
-
-        $version = $this->getState()['version'];
-
-        if ($version instanceof Closure) {
-            $version = app()->call($version);
-        }
-
-        return (string) ($version ?? '');
+        $this->state()->$name = $value;
     }
 
-    public function encryptHistory($encrypt = true): void
+    public function __isset(string $name): bool
     {
-        if (! $this->async) {
-            parent::encryptHistory($encrypt);
-            return;
-        }
-
-        $this->setState('encryptHistory', $encrypt);
+        return isset($this->state()->$name);
     }
 
-    public function resolveUrlUsing(?Closure $urlResolver = null): void
+    public function __unset(string $name): void
     {
-        if (! $this->async) {
-            parent::resolveUrlUsing($urlResolver);
-            return;
-        }
-
-        $this->setState('urlResolver', $urlResolver);
+        unset($this->state()->$name);
     }
 
-    public function render($component, $props = []): Response
+    private function state(): \stdClass
     {
         if (! $this->async) {
-            return parent::render($component, $props);
+            return $this->bootState;
         }
 
-        // Temporarily inject our per-coroutine state into the parent properties
-        // so that parent::render() picks them up correctly across Inertia versions.
-        //
-        // The swap holds only while nothing suspends: a sibling render would swap the same
-        // properties under this one. The version is the part that does — the stock middleware
-        // hashes the manifest file, and file I/O suspends — so it is resolved first, and
-        // parent::render() gets it back from getVersion() without running the closure again.
-        $ctx = RequestContext::current();
-        $ctx->set(self::CTX_RENDERING_VERSION, $this->getVersion(), replace: true);
+        $context = RequestContext::current();
 
-        $origShared = $this->sharedProps;
-        $origRootView = $this->rootView;
-        $origVersion = $this->version;
-        $origEncrypt = $this->encryptHistory;
-        $origUrl = $this->urlResolver;
-
-        $state = $this->getState();
-        $this->sharedProps = $state['sharedProps'];
-        $this->rootView = $state['rootView'];
-        $this->version = $state['version'];
-        $this->encryptHistory = $state['encryptHistory'];
-        $this->urlResolver = $state['urlResolver'];
-
-        try {
-            return parent::render($component, $props);
-        } finally {
-            $ctx->unset(self::CTX_RENDERING_VERSION);
-            $this->sharedProps = $origShared;
-            $this->rootView = $origRootView;
-            $this->version = $origVersion;
-            $this->encryptHistory = $origEncrypt;
-            $this->urlResolver = $origUrl;
+        if ($context === root_context()) {
+            return $this->bootState;
         }
+
+        $state = $context->find(self::CTX_KEY);
+
+        if (! $state instanceof \stdClass) {
+            $state = clone $this->bootState;
+            $context->set(self::CTX_KEY, $state, replace: true);
+        }
+
+        return $state;
     }
 }

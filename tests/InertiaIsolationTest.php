@@ -20,6 +20,9 @@ class InertiaIsolationTest extends AsyncTestCase
             'inertia' => ['devtools' => ['enabled' => false]],
         ]));
 
+        // Inertia runs a version closure through the App facade.
+        \Illuminate\Support\Facades\Facade::setFacadeApplication($app);
+
         return new $class();
     }
 
@@ -288,5 +291,142 @@ class InertiaIsolationTest extends AsyncTestCase
         ]);
 
         $this->assertSame(['a' => true, 'b' => false], $results);
+    }
+
+    /**
+     * Two renders that suspend inside Inertia's render(), overlapped so that the second starts
+     * and suspends while the first is held.
+     *
+     * @param  callable(string): mixed  $render  renders one page from a suspending source
+     * @return array<string, array{user: mixed, rootView: string, encrypts: bool}>
+     */
+    private function overlappingRenders(ResponseFactory $factory, callable $render): array
+    {
+        $request = fn (string $user, bool $encrypt, int $startAfter) => function () use ($factory, $render, $user, $encrypt, $startAfter) {
+            delay($startAfter);
+            $factory->share('user', $user);
+            $factory->setRootView("root-$user");
+            $factory->encryptHistory($encrypt);
+
+            $response = $render($user);
+
+            return [
+                'user' => self::sharedPropsOf($response)['user'] ?? null,
+                'rootView' => (fn () => $this->rootView)->call($response),
+                'encrypts' => self::encryptsHistory($response),
+            ];
+        };
+
+        return $this->runParallel([
+            'ann' => $request('ann', true, 0),
+            'bob' => $request('bob', false, 20),
+        ]);
+    }
+
+    private const EACH_ITS_OWN = [
+        'ann' => ['user' => 'ann', 'rootView' => 'root-ann', 'encrypts' => true],
+        'bob' => ['user' => 'bob', 'rootView' => 'root-bob', 'encrypts' => false],
+    ];
+
+    public function test_async_factory_render_keeps_its_own_state_across_suspending_props(): void
+    {
+        $factory = $this->makeFactory(\Spawn\Laravel\Inertia\AsyncResponseFactory::class);
+        $factory->bootCompleted();
+        $this->withSession();
+
+        $results = $this->overlappingRenders($factory, fn (string $user) => $factory->render('Page', new class implements \Illuminate\Contracts\Support\Arrayable
+        {
+            public function toArray(): array
+            {
+                delay(50);
+
+                return ['rows' => []];
+            }
+        }));
+
+        $this->assertSame(self::EACH_ITS_OWN, $results);
+    }
+
+    public function test_async_factory_render_keeps_its_own_state_across_a_suspending_component_transformer(): void
+    {
+        $factory = $this->makeFactory(\Spawn\Laravel\Inertia\AsyncResponseFactory::class);
+        $factory->transformComponentUsing(function ($component) {
+            delay(50);
+
+            return $component;
+        });
+        $factory->bootCompleted();
+        $this->withSession();
+
+        $this->assertSame(
+            self::EACH_ITS_OWN,
+            $this->overlappingRenders($factory, fn () => $factory->render('Page')),
+        );
+    }
+
+    public function test_async_factory_component_transformer_belongs_to_the_request_that_set_it(): void
+    {
+        $factory = $this->makeFactory(\Spawn\Laravel\Inertia\AsyncResponseFactory::class);
+        $factory->transformComponentUsing(fn ($component) => "Boot/$component");
+        $factory->bootCompleted();
+        $this->withSession();
+
+        $component = fn (\Inertia\Response $response) => (fn () => $this->component)->call($response);
+
+        $results = $this->runParallel([
+            'a' => function () use ($factory, $component) {
+                $factory->transformComponentUsing(fn ($name) => "Admin/$name");
+                delay(20);
+
+                return $component($factory->render('Page'));
+            },
+            'b' => function () use ($factory, $component) {
+                delay(10);
+
+                return $component($factory->render('Page'));
+            },
+        ]);
+
+        $this->assertSame(['a' => 'Admin/Page', 'b' => 'Boot/Page'], $results);
+    }
+
+    /** A property an Inertia upgrade adds must not stay in the object every request shares. */
+    public function test_no_property_of_the_stock_factory_stays_in_the_worker(): void
+    {
+        $factory = $this->makeFactory(\Spawn\Laravel\Inertia\AsyncResponseFactory::class);
+        $names = [];
+
+        foreach ((new \ReflectionClass(ResponseFactory::class))->getProperties() as $property) {
+            if ($property->isStatic()) {
+                continue;
+            }
+
+            $this->assertFalse($property->isPrivate(), "the adapter cannot move the private \${$property->getName()}");
+            $names[] = $property->getName();
+        }
+
+        $this->assertContains('sharedProps', $names);
+        $this->assertSame([], array_values(array_filter(
+            array_keys((array) $factory),
+            fn (string $key): bool => in_array(str_replace("\0*\0", '', $key), $names, true),
+        )));
+    }
+
+    public function test_what_a_request_sets_does_not_reach_a_later_request(): void
+    {
+        $factory = $this->makeFactory(\Spawn\Laravel\Inertia\AsyncResponseFactory::class);
+        $factory->share('page.title', 'Boot');
+        $factory->bootCompleted();
+
+        $this->inRequest(function () use ($factory) {
+            $factory->share('page.title', 'Changed');
+            $factory->share('page.user', 'Ann');
+            $factory->setRootView('admin');
+        });
+
+        $this->assertSame(
+            [['page' => ['title' => 'Boot']], 'app'],
+            $this->inRequest(fn () => [$factory->getShared(), $factory->getRootView()]),
+        );
     }
 }

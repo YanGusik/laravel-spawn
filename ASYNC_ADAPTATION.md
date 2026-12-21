@@ -43,7 +43,7 @@ In async mode, multiple HTTP requests execute concurrently inside a single PHP w
 | Package | Adapter | What's Isolated |
 |---|---|---|
 | **spatie/laravel-permission** | [`AsyncPermissionRegistrar`](src/Permission/AsyncPermissionRegistrar.php) | Team ID, wildcard permission index |
-| **inertiajs/inertia-laravel** | [`AsyncResponseFactory`](src/Inertia/AsyncResponseFactory.php) | sharedProps, rootView, version, encryptHistory, urlResolver |
+| **inertiajs/inertia-laravel** | [`AsyncResponseFactory`](src/Inertia/AsyncResponseFactory.php) | Every property of the stock factory: sharedProps, rootView, version, encryptHistory, urlResolver, componentTransformer |
 | **laravel/socialite** | `scopedSingleton` (in `AsyncServiceProvider`) | Fresh manager per coroutine (drivers cache stale request) |
 | **laravel/telescope** | [`CoroutineSafeRecording`](src/Telescope/CoroutineSafeRecording.php) trait + class substitution | entriesQueue, updatesQueue, shouldRecord per coroutine |
 | **barryvdh/laravel-debugbar** | [`AsyncDebugbar`](src/Debugbar/AsyncDebugbar.php) | One instance per worker; the request, on/off, request id, HTTP driver, injection flag, collected data and the accumulating collectors per request; the CSP nonce set for each render |
