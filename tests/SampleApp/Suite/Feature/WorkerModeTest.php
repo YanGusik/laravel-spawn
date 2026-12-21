@@ -4,6 +4,7 @@ namespace Spawn\Laravel\Tests\SampleApp\Suite\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Context;
 use PHPUnit\Framework\Attributes\Group;
 use Spawn\Laravel\Tests\SampleApp\App\Author;
 use Spawn\Laravel\Tests\SampleApp\App\Tenant;
@@ -100,6 +101,15 @@ class WorkerModeTest extends TestCase
     {
         $this->get('/visitor')->assertContent('same');
         $this->get('/locator')->assertContent('same');
+    }
+
+    public function test_what_each_request_adds_beside_it_leaves_what_the_test_wrote(): void
+    {
+        Context::add('tenant', 'acme');
+
+        $this->get('/traced/1')->assertContent('acme');
+        $this->get('/traced/2')->assertContent('acme');
+        $this->get('/traced/3')->assertContent('acme');
     }
 
     public function test_a_service_a_request_replaced_can_be_changed_again(): void

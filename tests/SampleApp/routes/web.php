@@ -3,6 +3,7 @@
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -12,9 +13,9 @@ use Spawn\Laravel\Tests\SampleApp\App\Author;
 use Spawn\Laravel\Tests\SampleApp\App\CurrentUser;
 use Spawn\Laravel\Tests\SampleApp\App\Gateway;
 use Spawn\Laravel\Tests\SampleApp\App\KeptUser;
+use Spawn\Laravel\Tests\SampleApp\App\Locates;
 use Spawn\Laravel\Tests\SampleApp\App\Order;
 use Spawn\Laravel\Tests\SampleApp\App\OrderMail;
-use Spawn\Laravel\Tests\SampleApp\App\Locates;
 use Spawn\Laravel\Tests\SampleApp\App\OrderPlaced;
 use Spawn\Laravel\Tests\SampleApp\App\ShipOrder;
 use Spawn\Laravel\Tests\SampleApp\App\Tenant;
@@ -99,6 +100,11 @@ Route::get('/tenant-replaced', function () {
     $tenant = new Tenant();
     $tenant->name = 'replaced';
     app()->instance(Tenant::class, $tenant);
+});
+Route::get('/traced/{id}', function (string $id) {
+    Context::add('trace_id', $id);
+
+    return Context::get('tenant', 'none');
 });
 Route::get('/visitor', fn (Visitor $visitor) => $visitor === app(Visitor::class) ? 'same' : 'another');
 Route::get('/author/items', fn (Author $author) => $author->items());

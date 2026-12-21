@@ -184,7 +184,8 @@ protected array $allowedCaptures = [\App\Services\Audited::class];
   without it, for `Log::withContext()`, `View::share()`, the permission team and per-request services.
 - What a request puts into the container with `app()->instance()` under a name nothing is bound to, or
   bound with `bind()`, is gone when the test asks for it after the response.
-- `Inertia::share()` called in the test itself does not reach its requests.
+- `Inertia::share()`, `setRootView()`, `version()` and the like called in the test itself do not reach its
+  requests.
 - The `array` cache store lives as long as the test, not the request, in place of a real store.
 - Artisan commands and queued jobs the test runs itself get the same application, in async mode.
 - Of a per-request service the test changed, a request gets the service's own properties and the items of
@@ -192,7 +193,8 @@ protected array $allowedCaptures = [\App\Services\Audited::class];
   the test after it, or stay after the request. An entry that itself holds an auth manager or a session may
   stay the first one or go missing, and so may what the test added to a list with such an entry. Once a
   request writes over what the test wrote, that is over, as in a worker; what a request only adds to a list
-  the test wrote to stays.
+  the test wrote to stays. A list the test writes to again after a response counts as the test's whole,
+  with what the request left in it.
 - A guard, session or request more than three objects deep in a service is not noticed.
 - An application's shared service the *test* gave the signed-in user is reported as well. A service that
   kept a user the same request signed out, or a session it took from the test, is not.

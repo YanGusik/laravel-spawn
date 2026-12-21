@@ -22,9 +22,14 @@ final class ServiceChanges
     /**
      * @param  class-string  $class  of the service; an object of another one is not given the changes
      * @param  array<string, mixed>  $values  by property, named as an array cast names it
+     * @param  array<string, array<array-key, mixed>>  $lists  by name in a snapshot, the arrays and items of
+     *   collections among the values as the test left them, without what a request added since
      */
-    private function __construct(private readonly string $class, private readonly array $values)
-    {
+    private function __construct(
+        private readonly string $class,
+        private readonly array $values,
+        private readonly array $lists = [],
+    ) {
     }
 
     /**
@@ -63,8 +68,9 @@ final class ServiceChanges
     public static function since(array $before, object $service, Closure $skip, ?self $earlier = null): self
     {
         $values = [];
+        $state = self::snapshot($service);
 
-        foreach (self::snapshot($service) as $name => $value) {
+        foreach ($state as $name => $value) {
             $same = array_key_exists($name, $before) && $before[$name] === $value;
 
             if ($same && ! array_key_exists($name, $earlier->values ?? [])) {
@@ -81,7 +87,14 @@ final class ServiceChanges
             }
         }
 
-        return new self($service::class, $values);
+        $lists = array_filter(
+            $state,
+            static fn (mixed $value, string|int $name): bool => is_array($value)
+                && array_key_exists(str_replace(self::ITEMS, '', (string) $name), $values),
+            ARRAY_FILTER_USE_BOTH,
+        );
+
+        return new self($service::class, $values, $lists);
     }
 
     /**
@@ -93,6 +106,8 @@ final class ServiceChanges
     public function outlasting(array $before, array $after, Closure $skip): ?self
     {
         $values = $this->values;
+        // A request may write over what an earlier one added.
+        $before = array_replace($before, $this->lists);
 
         foreach ($values as $name => $_) {
             if (! self::added($before, $after, $name) || ! self::added($before, $after, $name.self::ITEMS)) {
@@ -104,7 +119,7 @@ final class ServiceChanges
             }
         }
 
-        return new self($this->class, $values);
+        return new self($this->class, $values, $this->lists);
     }
 
     /**
@@ -151,7 +166,11 @@ final class ServiceChanges
      */
     public function with(self $later): self
     {
-        return new self($later->class, $later->values + ($later->class === $this->class ? $this->values : []));
+        if ($later->class !== $this->class) {
+            return $later;
+        }
+
+        return new self($later->class, $later->values + $this->values, $later->lists + $this->lists);
     }
 
     public function applyTo(object $service): void
