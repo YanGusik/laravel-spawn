@@ -394,6 +394,7 @@ class InertiaIsolationTest extends AsyncTestCase
     public function test_no_property_of_the_stock_factory_stays_in_the_worker(): void
     {
         $factory = $this->makeFactory(\Spawn\Laravel\Inertia\AsyncResponseFactory::class);
+        $factory->bootCompleted();
         $names = [];
 
         foreach ((new \ReflectionClass(ResponseFactory::class))->getProperties() as $property) {
@@ -428,5 +429,66 @@ class InertiaIsolationTest extends AsyncTestCase
             [['page' => ['title' => 'Boot']], 'app'],
             $this->inRequest(fn () => [$factory->getShared(), $factory->getRootView()]),
         );
+    }
+
+    public function test_a_write_from_worker_code_outside_requests_stays_out_of_requests(): void
+    {
+        $factory = $this->makeFactory(\Spawn\Laravel\Inertia\AsyncResponseFactory::class);
+        $factory->share('appName', 'Boot');
+        $factory->bootCompleted();
+
+        // A timer a provider starts at boot runs in the root context, as this test does.
+        $factory->share('report', 'for the owner');
+
+        $this->assertSame('for the owner', $factory->getShared('report'));
+        $this->assertSame(['appName' => 'Boot'], $this->inRequest(fn () => $factory->getShared()));
+    }
+
+    public function test_a_subclass_with_a_constructor_of_its_own_is_isolated(): void
+    {
+        $this->makeFactory();
+        $factory = new class('tenant') extends \Spawn\Laravel\Inertia\AsyncResponseFactory
+        {
+            public function __construct(public readonly string $tenant)
+            {
+            }
+        };
+        $factory->share('appName', 'Boot');
+        $factory->bootCompleted();
+        $factory->bootCompleted();
+
+        $this->inRequest(fn () => $factory->share('user', 'Ann'));
+
+        $this->assertSame(['appName' => 'Boot'], $this->inRequest(fn () => $factory->getShared()));
+    }
+
+    /**
+     * A scroll prop keeps the page it resolved in itself.
+     */
+    public function test_a_scroll_prop_configured_at_boot_resolves_anew_in_each_request(): void
+    {
+        $factory = $this->makeFactory(\Spawn\Laravel\Inertia\AsyncResponseFactory::class);
+        $calls = new \ArrayObject();
+        $scroll = fn () => $factory->scroll(function () use ($calls): string {
+            $calls->append(true);
+
+            return 'page '.count($calls);
+        });
+        $factory->share('lists.feed', $scroll());
+        $routeProps = ['posts' => $scroll()];
+        $factory->bootCompleted();
+        $this->withSession();
+
+        $request = function () use ($factory, $routeProps): array {
+            $response = $factory->render('Feed', $routeProps);
+
+            return [
+                self::sharedPropsOf($response)['lists']['feed'](),
+                (fn () => $this->props)->call($response)['posts'](),
+            ];
+        };
+
+        $this->assertSame(['page 1', 'page 2'], $this->inRequest($request));
+        $this->assertSame(['page 3', 'page 4'], $this->inRequest($request));
     }
 }

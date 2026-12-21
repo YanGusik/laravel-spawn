@@ -124,6 +124,46 @@ class AdapterRegistrationTest extends AsyncTestCase
         $this->assertInstanceOf(\Spawn\Laravel\Inertia\AsyncResponseFactory::class, $app->make(\Inertia\ResponseFactory::class));
     }
 
+    public function test_the_inertia_adapter_keeps_what_the_stock_factory_was_built_with(): void
+    {
+        $app = $this->worker(
+            [EventServiceProvider::class, AsyncServiceProvider::class, \Inertia\ServiceProvider::class],
+            static fn (AsyncApplication $app) => $app->singleton(\Inertia\ResponseFactory::class, static function () {
+                $factory = new \Inertia\ResponseFactory();
+                $factory->setRootView('admin');
+
+                return $factory;
+            }),
+        );
+
+        $this->assertSame('admin', $this->inRequest(fn () => $app->make(\Inertia\ResponseFactory::class)->getRootView()));
+    }
+
+    /**
+     * Inertia keeps the SSR switches of a request in its gateway, one object per worker.
+     */
+    public function test_the_ssr_settings_of_a_request_stay_in_it(): void
+    {
+        $app = $this->worker(
+            [EventServiceProvider::class, AsyncServiceProvider::class, \Inertia\ServiceProvider::class],
+            static fn (AsyncApplication $app) => $app->make(\Inertia\Ssr\Gateway::class)->except('boot/*'),
+        );
+
+        $settings = function () use ($app): array {
+            return (fn () => [$this->disabled, $this->except])->call($app->make(\Inertia\Ssr\Gateway::class));
+        };
+
+        $first = $this->inRequest(function () use ($app, $settings): array {
+            $app->make(\Inertia\Ssr\Gateway::class)->disable(true);
+            $app->make(\Inertia\Ssr\Gateway::class)->except('admin/*');
+
+            return $settings();
+        });
+
+        $this->assertSame([true, ['boot/*', 'admin/*']], $first);
+        $this->assertSame([null, ['boot/*']], $this->inRequest($settings));
+    }
+
     public function test_a_service_resolved_before_the_package_registered_is_named(): void
     {
         $logged = $this->logged(function (): void {

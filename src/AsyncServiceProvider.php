@@ -3,6 +3,7 @@
 namespace Spawn\Laravel;
 
 use Illuminate\Support\ServiceProvider;
+use Inertia\Ssr\HttpGateway;
 use Inertia\Ssr\SsrState;
 use Spawn\Laravel\Console\AuditCapturesCommand;
 use Spawn\Laravel\Console\FrankenServeCommand;
@@ -238,12 +239,29 @@ class AsyncServiceProvider extends ServiceProvider
             fn ($app) => new SsrState(),
         );
 
+        // Inertia::disableSsr(), withoutSsr() and configureSsrRequestUsing() write to the gateway,
+        // and Inertia's middleware adds its excluded paths on every request. Each request gets a
+        // copy of what boot configured, else of what the application's own binding builds.
+        if (class_exists(HttpGateway::class)) {
+            $this->app->scopedSingleton(HttpGateway::class, static function ($app): object {
+                $prototype = method_exists($app, 'scopedPrototype') ? $app->scopedPrototype(HttpGateway::class) : null;
+
+                if ($prototype !== null) {
+                    return clone $prototype;
+                }
+
+                $concrete = $app->getBindings()[HttpGateway::class]['concrete'] ?? null;
+
+                return $concrete instanceof \Closure ? $concrete($app, []) : new HttpGateway();
+            });
+        }
+
         // Inertia's provider binds the factory in its register(), which may come after this one.
         $this->adaptExactly(
             \Inertia\ResponseFactory::class,
             \Inertia\ResponseFactory::class,
             \Spawn\Laravel\Inertia\AsyncResponseFactory::class,
-            fn ($stock, $app) => $app->build(\Spawn\Laravel\Inertia\AsyncResponseFactory::class),
+            fn ($stock, $app) => $app->build(\Spawn\Laravel\Inertia\AsyncResponseFactory::class)->adopt($stock),
         );
     }
 

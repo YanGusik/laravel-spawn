@@ -96,7 +96,7 @@
 |---|---|---|---|
 | **spatie/laravel-permission** | ~30M | ✅ `AsyncPermissionRegistrar` — team ID и wildcard index в `current_context()`, `clearPermissionsCollection()` no-op в async mode | `src/Permission/AsyncPermissionRegistrar.php` |
 | **livewire/livewire** | ~25M | Не поддерживается в async-режиме. `LivewireManager` — singleton с per-request state. Memory leak ([livewire#10009](https://github.com/livewire/livewire/discussions/10009)), `wire:stream` сломан ([octane#1022](https://github.com/laravel/octane/issues/1022)). Filament (Livewire-based) аналогично ([filament#19148](https://github.com/filamentphp/filament/issues/19148)) | Использовать Inertia |
-| **inertiajs/inertia-laravel** | ~12M | ✅ `AsyncResponseFactory` — sharedProps, rootView, version, encryptHistory, urlResolver в `current_context()` | `src/Inertia/AsyncResponseFactory.php` |
+| **inertiajs/inertia-laravel** | ~12M | ✅ `AsyncResponseFactory` — все свойства фабрики в контексте запроса; `HttpGateway` (настройки SSR) — свой на запрос | `src/Inertia/AsyncResponseFactory.php` |
 | **laravel/socialite** | ~15M | `SocialiteManager` кэширует driver-ы в `$drivers[]` со stale конфигом от предыдущего запроса | Flush `$drivers` per-request или скоупить manager |
 
 ### Безопасны — уже покрыты существующим скоупингом или stateless

@@ -2,7 +2,9 @@
 
 namespace Spawn\Laravel\Inertia;
 
+use Inertia\Response;
 use Inertia\ResponseFactory;
+use Inertia\ScrollProp;
 use Spawn\Laravel\Foundation\RequestContext;
 
 use function Async\root_context;
@@ -12,44 +14,66 @@ use function Async\root_context;
  *
  * The factory is one object per worker, and Inertia keeps the state of a request in its
  * properties: the shared props, the root view, the version, the history and URL settings.
- * They are removed from this object in the constructor, so every read and write Inertia's
- * own methods make falls through to `__get()` and `__set()` and lands in the state of the
+ * bootCompleted() removes them from this object, so every read and write Inertia's own
+ * methods make falls through to `__get()` and `__set()` and lands in the state of the
  * current request, which starts as a copy of what boot configured. A render that suspends
  * therefore goes on with its own request's state. AsyncViewFactory works the same way.
  *
  * The properties are taken from the installed ResponseFactory, so one that an Inertia
- * upgrade adds is per request as well.
+ * upgrade adds moves as well, unless it is private.
  *
- * Before bootCompleted(), and outside a request, the boot state itself answers.
+ * Until bootCompleted() this is the stock factory. After it, code outside any request reads
+ * and writes a state of its own, which no request sees.
  */
 class AsyncResponseFactory extends ResponseFactory
 {
     private const CTX_KEY = 'inertia.state';
 
-    private bool $async = false;
+    /** What boot configured, property name => value: the template of every other state. */
+    private ?\stdClass $bootState = null;
 
-    /** What boot configured: property name => value. */
-    private \stdClass $bootState;
+    /** The state of code that runs in the worker's root context. */
+    private ?\stdClass $outsideState = null;
 
-    public function __construct()
+    /**
+     * Take over what the application configured on a stock factory before it was replaced.
+     */
+    public function adopt(ResponseFactory $stock): static
     {
-        $this->bootState = new \stdClass();
-
-        foreach ((new \ReflectionClass(ResponseFactory::class))->getProperties() as $property) {
-            if ($property->isStatic()) {
-                continue;
-            }
-
-            $name = $property->getName();
-            $this->bootState->$name = $this->$name;
-
-            unset($this->$name);
+        foreach (self::movedProperties() as $property) {
+            $this->{$property->getName()} = $property->getValue($stock);
         }
+
+        return $this;
     }
 
     public function bootCompleted(): void
     {
-        $this->async = true;
+        // A second pass would read the properties back through __get() and lose the template.
+        if ($this->bootState !== null) {
+            return;
+        }
+
+        $state = new \stdClass();
+
+        foreach (self::movedProperties() as $property) {
+            $name = $property->getName();
+            $state->$name = $this->$name;
+
+            unset($this->$name);
+        }
+
+        $this->bootState = $state;
+    }
+
+    public function render($component, $props = []): Response
+    {
+        // Route::inertia() keeps its props in the route, which every request shares.
+        if ($this->bootState !== null && is_array($props)) {
+            $props = self::withOwnScrollProps($props);
+        }
+
+        return parent::render($component, $props);
     }
 
     public function getRootView(): string
@@ -85,23 +109,58 @@ class AsyncResponseFactory extends ResponseFactory
 
     private function state(): \stdClass
     {
-        if (! $this->async) {
-            return $this->bootState;
-        }
-
         $context = RequestContext::current();
 
         if ($context === root_context()) {
-            return $this->bootState;
+            return $this->outsideState ??= $this->newState();
         }
 
-        $state = $context->find(self::CTX_KEY);
+        // Inside a request its own context only: a state found above it would be shared.
+        $state = RequestContext::inRequest()
+            ? $context->findLocal(self::CTX_KEY)
+            : $context->find(self::CTX_KEY);
 
         if (! $state instanceof \stdClass) {
-            $state = clone $this->bootState;
+            $state = $this->newState();
             $context->set(self::CTX_KEY, $state, replace: true);
         }
 
         return $state;
+    }
+
+    private function newState(): \stdClass
+    {
+        $state = clone $this->bootState;
+        $state->sharedProps = self::withOwnScrollProps($state->sharedProps);
+
+        return $state;
+    }
+
+    /**
+     * The props with a copy of every scroll prop among them. It is the one prop of Inertia's
+     * that writes to itself while it renders: it keeps the page it resolved, so a shared
+     * one would answer every later request with the rows of the first.
+     *
+     * @param  array<array-key, mixed>  $props
+     * @return array<array-key, mixed>
+     */
+    private static function withOwnScrollProps(array $props): array
+    {
+        array_walk_recursive($props, static function (mixed &$value): void {
+            if ($value instanceof ScrollProp) {
+                $value = clone $value;
+            }
+        });
+
+        return $props;
+    }
+
+    /** @return list<\ReflectionProperty> */
+    private static function movedProperties(): array
+    {
+        return array_values(array_filter(
+            (new \ReflectionClass(ResponseFactory::class))->getProperties(),
+            static fn (\ReflectionProperty $property): bool => ! $property->isStatic() && ! $property->isPrivate(),
+        ));
     }
 }
