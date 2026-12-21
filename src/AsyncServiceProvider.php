@@ -252,7 +252,10 @@ class AsyncServiceProvider extends ServiceProvider
 
                 $concrete = $app->getBindings()[HttpGateway::class]['concrete'] ?? null;
 
-                return $concrete instanceof \Closure ? $concrete($app, []) : new HttpGateway();
+                $gateway = $concrete instanceof \Closure ? $concrete($app, []) : new HttpGateway();
+
+                // The binding may answer with an object the worker keeps.
+                return clone $gateway;
             });
         }
 

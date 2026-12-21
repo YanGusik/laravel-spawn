@@ -491,4 +491,28 @@ class InertiaIsolationTest extends AsyncTestCase
         $this->assertSame(['page 1', 'page 2'], $this->inRequest($request));
         $this->assertSame(['page 3', 'page 4'], $this->inRequest($request));
     }
+
+    /**
+     * A macro may keep a value of its own on the factory, before async mode and outside it.
+     */
+    public function test_a_property_of_a_macro_works_without_async_mode_and_is_per_request_with_it(): void
+    {
+        $factory = $this->makeFactory(\Spawn\Laravel\Inertia\AsyncResponseFactory::class);
+        $crumb = function (string $label): array {
+            if (! isset($this->crumbs)) {
+                $this->crumbs = [];
+            }
+
+            $this->crumbs[] = $label;
+
+            return $this->crumbs;
+        };
+
+        $this->assertSame(['Home'], $crumb->call($factory, 'Home'));
+
+        $factory->bootCompleted();
+
+        $this->assertSame(['Home', 'Ann'], $this->inRequest(fn () => $crumb->call($factory, 'Ann')));
+        $this->assertSame(['Home', 'Bob'], $this->inRequest(fn () => $crumb->call($factory, 'Bob')));
+    }
 }

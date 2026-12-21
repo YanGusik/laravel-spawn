@@ -32,7 +32,10 @@ class AsyncResponseFactory extends ResponseFactory
     /** What boot configured, property name => value: the template of every other state. */
     private ?\stdClass $bootState = null;
 
-    /** The state of code that runs in the worker's root context. */
+    /**
+     * The state of code that runs in the worker's root context. Until bootCompleted() it holds
+     * only properties Inertia does not declare, which a macro may keep on the factory.
+     */
     private ?\stdClass $outsideState = null;
 
     /**
@@ -54,7 +57,8 @@ class AsyncResponseFactory extends ResponseFactory
             return;
         }
 
-        $state = new \stdClass();
+        $state = $this->outsideState ?? new \stdClass();
+        $this->outsideState = null;
 
         foreach (self::movedProperties() as $property) {
             $name = $property->getName();
@@ -109,6 +113,10 @@ class AsyncResponseFactory extends ResponseFactory
 
     private function state(): \stdClass
     {
+        if ($this->bootState === null) {
+            return $this->outsideState ??= new \stdClass();
+        }
+
         $context = RequestContext::current();
 
         if ($context === root_context()) {
@@ -146,11 +154,14 @@ class AsyncResponseFactory extends ResponseFactory
      */
     private static function withOwnScrollProps(array $props): array
     {
-        array_walk_recursive($props, static function (mixed &$value): void {
+        // By value: the tree is copied only along the path to a scroll prop.
+        foreach ($props as $key => $value) {
             if ($value instanceof ScrollProp) {
-                $value = clone $value;
+                $props[$key] = clone $value;
+            } elseif (is_array($value) && ($own = self::withOwnScrollProps($value)) !== $value) {
+                $props[$key] = $own;
             }
-        });
+        }
 
         return $props;
     }
