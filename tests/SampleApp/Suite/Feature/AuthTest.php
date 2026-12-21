@@ -54,6 +54,22 @@ class AuthTest extends TestCase
         $this->get('/dashboard')->assertRedirect('/login');
     }
 
+    public function test_the_user_a_request_left_can_be_signed_in(): void
+    {
+        $ann = $this->user('ann');
+
+        $this->get("/once/$ann->id")->assertSee('ann');
+        $this->actingAs(Auth::user())->get('/whoami')->assertSee('ann');
+    }
+
+    public function test_the_token_is_checked_outside_the_testing_environment(): void
+    {
+        $this->post('/logout')->assertRedirect();
+
+        $this->app['env'] = 'production';
+        $this->post('/logout')->assertStatus(419);
+    }
+
     public function test_a_failed_login_flashes_its_error_for_one_request(): void
     {
         $this->from('/login')->post('/login', ['email' => 'ann@example.com', 'password' => 'wrong'])

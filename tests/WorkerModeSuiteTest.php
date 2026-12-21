@@ -4,6 +4,7 @@ namespace Spawn\Laravel\Tests;
 
 use Illuminate\Filesystem\Filesystem;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -42,6 +43,16 @@ class WorkerModeSuiteTest extends TestCase
         $this->assertStringContainsString('OK (', $output);
     }
 
+    #[TestWith(['file'])]
+    #[TestWith(['mysql'])]
+    public function test_truncation_lets_a_spawned_coroutine_see_the_rows_of_the_test(string $database): void
+    {
+        [$code, $output] = $this->runSuite('Truncation', $this->environmentFor($database));
+
+        $this->assertSame(0, $code, $output);
+        $this->assertStringContainsString('OK (2 tests', $output);
+    }
+
     /**
      * What the mode is for: the same tests of the same routes, green in the ordinary mode and red in a worker.
      */
@@ -49,11 +60,11 @@ class WorkerModeSuiteTest extends TestCase
     {
         [$code, $output] = $this->runSuite('Defects', ['ASYNC_TEST_WORKER' => 'false']);
         $this->assertSame(0, $code, $output);
-        $this->assertStringContainsString('OK (3 tests', $output);
+        $this->assertStringContainsString('OK (4 tests', $output);
 
         [$code, $output] = $this->runSuite('Defects');
         $this->assertSame(1, $code, $output);
-        $this->assertStringContainsString('Tests: 3, Assertions: 5, Failures: 3.', $output);
+        $this->assertStringContainsString('Tests: 4, Assertions: 7, Failures: 4.', $output);
         $this->assertStringContainsString("CurrentUser holds the per-request 'auth' in ->auth", $output);
     }
 

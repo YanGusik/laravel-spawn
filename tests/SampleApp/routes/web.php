@@ -31,6 +31,7 @@ Route::post('/login', function (Request $request) {
 })->middleware('throttle:login');
 
 Route::middleware('auth')->group(function () {
+    Route::get('/members', fn () => 'members only');
     Route::get('/dashboard', fn (Request $request) => 'Hello '.$request->user()->name);
 
     Route::post('/logout', function (Request $request) {
@@ -111,6 +112,7 @@ Route::get('/spawn/audit', function () {
 
 // Defects only a worker has.
 Route::get('/broken/whoami', fn (CurrentUser $user) => $user->name() ?? 'guest');
+Route::get('/broken/whoami/fail', fn (CurrentUser $user) => throw new RuntimeException('after '.$user->name()));
 Route::post('/broken/orders', function (Request $request) {
     DB::beginTransaction();
     Order::create(['item' => $request->input('item')]);

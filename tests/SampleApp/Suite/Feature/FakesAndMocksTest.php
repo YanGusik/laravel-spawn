@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
+use PHPUnit\Framework\Attributes\TestWith;
 use Spawn\Laravel\Tests\SampleApp\App\Gateway;
 use Spawn\Laravel\Tests\SampleApp\App\OrderMail;
 use Spawn\Laravel\Tests\SampleApp\App\OrderPlaced;
@@ -81,9 +82,53 @@ class FakesAndMocksTest extends TestCase
 
     public function test_middleware_can_be_switched_off(): void
     {
+        $this->get('/members')->assertRedirect('/login');
+
         $this->withoutMiddleware();
 
-        $this->actingAs($this->user('ann'))->get('/dashboard')->assertSee('Hello ann');
-        $this->get('/dashboard')->assertSee('Hello ann');
+        $this->get('/members')->assertSee('members only');
+        $this->get('/members')->assertSee('members only');
+    }
+
+    public function test_a_service_the_test_had_resolved_can_be_replaced_after_a_request(): void
+    {
+        app(Tenant::class)->name = 'resolved';
+        $this->get('/tenant')->assertSee('resolved');
+
+        $tenant = new Tenant();
+        $tenant->name = 'swapped';
+        $this->instance(Tenant::class, $tenant);
+        $this->get('/tenant')->assertSee('swapped');
+
+        app()->forgetInstance(Tenant::class);
+        $this->get('/tenant')->assertSee('none');
+    }
+
+    public function test_scoped_instances_can_be_forgotten(): void
+    {
+        app(Tenant::class)->name = 'resolved';
+        app()->forgetScopedInstances();
+
+        $this->assertNull(app(Tenant::class)->name);
+        $this->get('/tenant')->assertSee('none');
+    }
+
+    public function test_a_singleton_may_hold_a_fake_that_recorded_the_request(): void
+    {
+        $this->app->singleton('listener', fn ($app) => (object) ['events' => $app['events']]);
+        Event::fake();
+        app('listener');
+
+        $this->get('/whoami')->assertOk();
+    }
+
+    #[TestWith(['first'])]
+    #[TestWith(['second'])]
+    public function test_fakes_end_with_the_test(string $sky): void
+    {
+        Http::assertNothingSent();
+        Http::fake(['weather.test/*' => Http::response(['sky' => $sky])]);
+
+        $this->get('/weather')->assertSee($sky);
     }
 }

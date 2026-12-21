@@ -5,6 +5,7 @@ namespace Spawn\Laravel\Process;
 use Async\Context;
 use Illuminate\Process\Factory;
 use Spawn\Laravel\Foundation\RequestContext;
+use WeakMap;
 
 /**
  * A process factory whose fakes and recordings belong to the request that installed them.
@@ -45,6 +46,10 @@ class AsyncProcessFactory extends Factory
         'preventStrayProcesses',
     ];
 
+    /**
+     * Holds a WeakMap from factory to ProcessState: the root context outlives an application, and the factory of the
+     * next one starts without the fakes of the last.
+     */
     public const CTX_KEY = 'process.state';
 
     /**
@@ -97,12 +102,20 @@ class AsyncProcessFactory extends Factory
         }
 
         // Outside a request a nested scope inherits the fakes the scopes above it installed.
-        $state = RequestContext::inRequest() ? $context->findLocal(self::CTX_KEY) : $context->find(self::CTX_KEY);
+        $states = RequestContext::inRequest() ? $context->findLocal(self::CTX_KEY) : $context->find(self::CTX_KEY);
 
-        if (! $state instanceof ProcessState) {
-            $state = new ProcessState();
-            $context->set(self::CTX_KEY, $state, true);
+        if (! isset($states[$this])) {
+            $states = $context->findLocal(self::CTX_KEY);
+
+            if ($states === null) {
+                $states = new WeakMap();
+                $context->set(self::CTX_KEY, $states, true);
+            }
+
+            $states[$this] = new ProcessState();
         }
+
+        $state = $states[$this];
 
         $this->memoContext = $context;
         $this->memoState = $state;

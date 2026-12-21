@@ -158,7 +158,8 @@ tests that extend PHPUnit's own `TestCase` are not affected.
 *test* sets reaches all its requests: `actingAs()`, `withSession()`, fakes, `mock()`, `instance()`,
 `config()`, the locale, `travelTo()`. What a *request* sets ends with it, except for the session. After
 a response the test sees what the request left: `Auth::user()`, `assertAuthenticated()`, session
-assertions. A service the test resolves only then is a copy of the request's.
+assertions. A service the test resolves only then is a copy of the request's, and an auth guard or a
+session store kept in a variable from before the request does not follow it: ask `Auth` or `session()` again.
 
 **A test also fails** when, after a request, a shared service holds an object of that request, even if
 the response was right. Name a service that is right to do so in the test case:
@@ -174,6 +175,8 @@ protected array $allowedCaptures = [\App\Services\Audited::class];
   *spawns* does not, and its query throws. Such a test needs `DatabaseTruncation` and a database other
   than `:memory:`.
 - A coroutine still running after the response is waited for, up to 5 seconds, then cancelled.
+- `config()` or `setLocale()` in the test with the very value the last request left goes unnoticed,
+  and the next request starts without it.
 - The `array` cache store lives as long as the test, not the request, in place of a real store.
 - Artisan commands and queued jobs the test runs itself get the same application, in async mode.
 - An object inside a per-request service the test holds is not set back between requests, only the

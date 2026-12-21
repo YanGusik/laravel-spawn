@@ -675,6 +675,13 @@ class AsyncApplication extends Application
         parent::forgetScopedInstances();
 
         $this->syncScopedInstances = [];
+
+        if ($this->betweenRequests) {
+            foreach ([...$this->scopedInstances, ...array_keys($this->scopedBindings)] as $abstract) {
+                $alias = $this->getAlias($abstract);
+                RequestContext::current()->unset($this->perRequestKey($alias) ?? $alias);
+            }
+        }
     }
 
     public function forgetInstances()
@@ -1123,8 +1130,8 @@ class AsyncApplication extends Application
      * lazily built singleton captures. Asked before either, the answer is empty and says
      * nothing about the application.
      *
-     * @param  bool  $exceptReplaced  leave out the services instance() replaced, as a test does with a mock or a fake,
-     *   which records the objects it is given
+     * @param  bool  $exceptReplaced  leave out what only the services instance() replaced hold, as a test does with a
+     *   mock or a fake, which records the objects it is given
      * @return array<string, array<string, string>> shared alias => (path to the captured
      *   object => the per-request alias it serves)
      */
@@ -1136,12 +1143,15 @@ class AsyncApplication extends Application
             return [];
         }
 
-        $audit = PerRequestCaptureAudit::against($identity, [$this]);
+        $replaced = $exceptReplaced
+            ? array_filter(array_intersect_key($this->instances, $this->replacedInstances), is_object(...))
+            : [];
+        $audit = PerRequestCaptureAudit::against($identity, [$this, ...array_values($replaced)]);
         $found = [];
 
         foreach ($this->instances as $alias => $instance) {
             if (! is_object($instance) || $instance === $this || $audit->isPerRequest($instance)
-                || ($exceptReplaced && isset($this->replacedInstances[$alias]))) {
+                || isset($replaced[$alias])) {
                 continue;
             }
 

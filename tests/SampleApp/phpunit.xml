@@ -4,6 +4,7 @@
 <phpunit bootstrap="../../vendor/autoload.php" cacheDirectory="/tmp/spawn-sample-app-phpunit">
     <testsuites>
         <testsuite name="Feature"><directory>Suite/Feature</directory></testsuite>
+        <testsuite name="Truncation"><directory>Suite/Truncation</directory></testsuite>
         <testsuite name="Defects"><directory>Suite/Defects</directory></testsuite>
     </testsuites>
     <php>

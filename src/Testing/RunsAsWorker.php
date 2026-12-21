@@ -77,29 +77,38 @@ trait RunsAsWorker
             $this->testWorker?->endRequest();
         }
 
-        $this->failOnCaptures("$method $uri");
+        $this->failOnCaptures($this->testWorker);
 
         return $response;
     }
 
-    private function failOnCaptures(string $request): void
+    private function failOnCaptures(?TestWorker $worker): void
     {
         $allowed = property_exists($this, 'allowedCaptures') ? $this->allowedCaptures : [];
-        $captured = array_diff_key($this->testWorker?->takeCaptures() ?? [], array_flip($allowed));
         $lines = [];
 
-        foreach ($captured as $alias => $captures) {
-            foreach ($captures as $path => $service) {
-                $lines[] = "  {$alias} holds the per-request '{$service}' in ->{$path}";
+        foreach ($worker?->takeCaptures() ?? [] as $request => $captured) {
+            foreach (array_diff_key($captured, array_flip($allowed)) as $alias => $captures) {
+                foreach ($captures as $path => $service) {
+                    $lines[] = "  after {$request}, {$alias} holds the per-request '{$service}' in ->{$path}";
+                }
             }
         }
 
         if ($lines !== []) {
-            $this->fail("After {$request}, a shared service keeps an object of that request. In a worker it answers "
-                ."every later request with it:\n".implode("\n", $lines)."\nResolve the object when it is needed, or "
-                .'register the service with scoped(). A service that is right to keep it goes into $allowedCaptures '
-                .'of the test case.');
+            $this->fail("A shared service keeps an object of a request. In a worker it answers every later request "
+                ."with it:\n".implode("\n", $lines)."\nResolve the object when it is needed, or register the service with "
+                .'scoped(). A service that is right to keep it goes into $allowedCaptures of the test case.');
         }
+    }
+
+    public function be($user, $guard = null)
+    {
+        parent::be($user, $guard);
+
+        $this->testWorker?->signedIn($guard ?? $this->app->make('auth')->getDefaultDriver());
+
+        return $this;
     }
 
     /**
@@ -113,13 +122,16 @@ trait RunsAsWorker
     }
 
     /**
-     * The last step of Laravel's tearDown(), after everything that still needs the application.
+     * The last step of Laravel's tearDown(), after everything that still needs the application. What a request that
+     * threw left captured is reported here: call() had the exception to pass on.
      */
     protected function flushState(): void
     {
         parent::flushState();
 
+        $worker = $this->testWorker;
         $this->stopTestWorker();
+        $this->failOnCaptures($worker);
     }
 
     private function stopTestWorker(): void

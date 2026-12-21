@@ -86,6 +86,9 @@ final class TestWorker
     /** How long a coroutine the request left running may take, in milliseconds, before it is cancelled. */
     private const LEFTOVER_TIMEOUT_MS = 5_000;
 
+    /** What the CSRF check is told to skip: '*', in a spelling an application does not use for a rule of its own. */
+    private const EVERY_PATH = '**';
+
     /** The running request's context, or the test's own between requests. RequestContext holds it weakly. */
     private Context $context;
 
@@ -124,7 +127,10 @@ final class TestWorker
     /** @var array<int, true> by coroutine id, those that ran before the request started */
     private array $coroutinesBefore = [];
 
-    /** @var array<string, array<string, string>> see takeCaptures() */
+    /** The running request, or the last one, as "GET /path". */
+    private string $request = '';
+
+    /** @var array<string, array<string, array<string, string>>> see takeCaptures() */
     private array $captures = [];
 
     private function __construct(
@@ -154,9 +160,6 @@ final class TestWorker
     {
         WorkerBootstrap::runForTests($app);
 
-        // Laravel switches the check off for tests by runningInConsole(), which a worker answers with false.
-        PreventRequestForgery::except('*');
-
         $worker = new self($app, $lazilyRefreshed);
 
         RequestContext::begin($worker->context);
@@ -181,6 +184,7 @@ final class TestWorker
         $services = $this->app->perRequestInstances();
         $this->noteUsers($services['auth'] ?? null);
         $this->noteServices($services);
+        $this->switchForgeryCheck();
 
         $this->app->betweenRequests(false);
         $this->serving = true;
@@ -189,6 +193,7 @@ final class TestWorker
             static fn (WrittenValue $value, Context $test, Context $request) => $value->carry($test, $request),
         );
         $this->context->set(ScopedService::REQUEST, $request);
+        $this->request = $request->method().' '.$request->getPathInfo();
 
         foreach ($this->servicesByTest as $alias => $state) {
             $this->app->instance($alias, $state->restore($request));
@@ -229,7 +234,11 @@ final class TestWorker
 
         TransactionSweep::afterRequest($this->app, $floor);
 
-        $this->captures += $this->app->perRequestCaptures(exceptReplaced: true);
+        $captures = $this->app->perRequestCaptures(exceptReplaced: true);
+
+        if ($captures !== []) {
+            $this->captures[$this->request] = $captures;
+        }
 
         $services = $this->app->perRequestInstances();
         $request = $this->context;
@@ -241,6 +250,9 @@ final class TestWorker
         foreach ([ScopedService::REQUEST, AsyncRouter::CTX_CURRENT_ROUTE, AsyncRouter::CTX_CURRENT_REQUEST] as $key) {
             $this->shareKey($key, $request, $this->context);
         }
+
+        // One of the test's own that the request dropped is the test's still.
+        $services += array_map(static fn (ServiceState $state): object => $state->service, $this->servicesByTest);
 
         foreach (self::ownServices($services) as $alias => $service) {
             $this->app->instance($alias, $this->forTest($alias, $service));
@@ -264,7 +276,8 @@ final class TestWorker
      * The shared services that kept an object of a request, since the last call. In a worker each answers every later
      * request with it, which a test of one request does not otherwise notice.
      *
-     * @return array<string, array<string, string>> by alias, the path to the object => the per-request alias it serves
+     * @return array<string, array<string, array<string, string>>> by request, as "GET /path", then by alias: the path
+     *   to the object => the per-request alias it serves
      */
     public function takeCaptures(): array
     {
@@ -408,11 +421,14 @@ final class TestWorker
     /**
      * Take in the per-request services the test made its own: every one it resolved before its first request, and later
      * those it changed. The URL generator counts only when changed: Laravel's test case resolves it for every request.
+     * One the context no longer holds was replaced or forgotten by the test.
      *
      * @param  array<string, object>  $services  by alias, what the test's context holds
      */
     private function noteServices(array $services): void
     {
+        $this->servicesByTest = array_intersect_key($this->servicesByTest, $services);
+
         foreach (self::ownServices($services) as $alias => $service) {
             $resolvedByTest = ! $this->served && ! $service instanceof UrlGenerator;
 
@@ -479,6 +495,31 @@ final class TestWorker
                 $fresh->setHandler($store->getHandler());
             }
         }
+    }
+
+    /**
+     * Take in that the test signed a user in on $guard, the very user the last request left there included.
+     */
+    public function signedIn(string $guard): void
+    {
+        unset($this->usersLeft[$guard]);
+    }
+
+    /**
+     * Skip the check of the CSRF token where Laravel skips it for a test: in the environment `testing`, read for every
+     * request. Laravel also asks runningInConsole(), which a worker answers with false.
+     */
+    private function switchForgeryCheck(): void
+    {
+        if ($this->app->runningUnitTests()) {
+            PreventRequestForgery::except(self::EVERY_PATH);
+
+            return;
+        }
+
+        (static function (string $path): void {
+            static::$neverVerify = array_values(array_diff(static::$neverVerify, [$path]));
+        })->bindTo(null, PreventRequestForgery::class)(self::EVERY_PATH);
     }
 
     /**

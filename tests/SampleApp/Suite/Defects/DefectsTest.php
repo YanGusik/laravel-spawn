@@ -28,6 +28,14 @@ class DefectsTest extends TestCase
         $this->actingAs($this->user('ann'))->get('/broken/whoami')->assertSee('ann');
     }
 
+    public function test_a_singleton_that_captured_the_auth_manager_in_a_request_that_threw(): void
+    {
+        $this->withoutExceptionHandling();
+        $this->expectException(\RuntimeException::class);
+
+        $this->actingAs($this->user('ann'))->get('/broken/whoami/fail');
+    }
+
     public function test_a_transaction_nobody_committed(): void
     {
         $this->post('/broken/orders', ['item' => 'book'])->assertOk();
