@@ -3,7 +3,9 @@
 namespace Spawn\Laravel\Tests\SampleApp\Suite\Feature;
 
 use Illuminate\Cookie\CookieJar;
+use Illuminate\Events\CallQueuedListener;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
@@ -13,6 +15,7 @@ use PHPUnit\Framework\Attributes\TestWith;
 use Spawn\Laravel\Tests\SampleApp\App\Gateway;
 use Spawn\Laravel\Tests\SampleApp\App\OrderMail;
 use Spawn\Laravel\Tests\SampleApp\App\OrderPlaced;
+use Spawn\Laravel\Tests\SampleApp\App\QueuedListener;
 use Spawn\Laravel\Tests\SampleApp\App\ShipOrder;
 use Spawn\Laravel\Tests\SampleApp\App\Tenant;
 use Spawn\Laravel\Tests\SampleApp\Suite\TestCase;
@@ -135,6 +138,39 @@ class FakesAndMocksTest extends TestCase
         $this->assertSame('extended', app(Tenant::class)->name);
         $this->get('/tenant')->assertContent('extended');
         $this->get('/tenant')->assertContent('extended');
+    }
+
+    public function test_a_fake_bound_by_the_test_may_record_the_user(): void
+    {
+        $this->app->singleton(Gateway::class, fn () => new class extends Gateway
+        {
+            public ?object $user = null;
+
+            public function charge(int $amount): string
+            {
+                $this->user = Auth::user();
+
+                return 'recorded';
+            }
+        });
+
+        $this->actingAs($this->user('ann'))->get('/charge')->assertSee('recorded');
+        $this->assertSame('ann', app(Gateway::class)->user->name);
+    }
+
+    public function test_a_queued_listener_reaches_the_queue(): void
+    {
+        Queue::fake();
+        Event::listen(OrderPlaced::class, QueuedListener::class);
+
+        $this->post('/orders', ['item' => 'book'])->assertCreated();
+
+        Queue::assertPushed(CallQueuedListener::class);
+    }
+
+    public function test_the_array_cache_may_hold_the_user(): void
+    {
+        $this->actingAs($this->user('ann'))->get('/cached-user')->assertSee('ann');
     }
 
     public function test_scoped_instances_can_be_forgotten(): void

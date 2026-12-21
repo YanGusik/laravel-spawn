@@ -74,6 +74,19 @@ class AuthTest extends TestCase
 
         app(Author::class)->prefix = 'by ';
         $this->get('/author')->assertContent('by bob');
+        $this->actingAs($this->user('eve'))->get('/author')->assertContent('by eve');
+    }
+
+    public function test_the_test_can_choose_the_guard_a_request_left(): void
+    {
+        config(['auth.guards.second' => ['driver' => 'session', 'provider' => 'users']]);
+
+        $this->actingAs($this->user('ann'))->actingAs($this->user('bob'), 'second')->get('/second')->assertSee('bob');
+
+        Auth::shouldUse('second');
+        $this->get('/whoami')->assertSee('bob');
+
+        $this->actingAsGuest()->get('/whoami')->assertSee('guest');
     }
 
     public function test_acting_as_follows_the_default_guard_a_request_left(): void

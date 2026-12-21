@@ -3,6 +3,7 @@
 namespace Spawn\Laravel\Config;
 
 use Async\Context;
+use Closure;
 use Illuminate\Config\Repository;
 use Illuminate\Support\Arr;
 use Spawn\Laravel\Foundation\RequestContext;
@@ -33,6 +34,9 @@ class AsyncConfig extends Repository
     private bool $async = false;
 
     private bool $diagnostics = false;
+
+    /** Told the keys of every write in async mode: see observeWrites(). */
+    private ?Closure $onWrite = null;
 
     public function bootCompleted(): void
     {
@@ -84,6 +88,15 @@ class AsyncConfig extends Repository
         }
 
         $ctx->set(self::CTX_KEY, $overlay, replace: true);
+        $this->onWrite?->__invoke(array_keys($keys));
+    }
+
+    /**
+     * @param  Closure(list<string>): void  $observer  told the keys of every write in async mode, equal values included
+     */
+    public function observeWrites(Closure $observer): void
+    {
+        $this->onWrite = $observer;
     }
 
     public function get($key, $default = null)

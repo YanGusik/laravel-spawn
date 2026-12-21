@@ -320,7 +320,12 @@ class AsyncServiceProvider extends ServiceProvider
     private function registerEventDispatcherAdapter(): void
     {
         $this->app->singleton('events', function ($app) {
-            return new \Spawn\Laravel\Events\AsyncDispatcher($app);
+            // The resolvers Laravel's own EventServiceProvider sets: queued listeners and after-commit events ask them.
+            return (new \Spawn\Laravel\Events\AsyncDispatcher($app))
+                ->setQueueResolver(fn () => $app->make(\Illuminate\Contracts\Queue\Factory::class))
+                ->setTransactionManagerResolver(
+                    fn () => $app->bound('db.transactions') ? $app->make('db.transactions') : null,
+                );
         });
 
         // DatabaseServiceProvider::boot() calls Model::setEventDispatcher($app['events'])

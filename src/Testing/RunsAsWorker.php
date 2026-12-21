@@ -97,7 +97,9 @@ trait RunsAsWorker
         foreach ($worker?->takeCaptures() ?? [] as $request => $captured) {
             foreach (array_diff_key($captured, array_flip($allowed)) as $alias => $captures) {
                 foreach ($captures as $path => $service) {
-                    $lines[] = "  after {$request}, {$alias} holds the per-request '{$service}' in ->{$path}";
+                    $lines[] = "  after {$request}, {$alias} ".($path === ''
+                        ? "is the '{$service}' of that request"
+                        : "holds the per-request '{$service}' in ->{$path}");
                 }
             }
         }
@@ -107,6 +109,15 @@ trait RunsAsWorker
                 ."with it:\n".implode("\n", $lines)."\nResolve the object when it is needed, or register the service "
                 .'with scoped(). A service that is right to keep it goes into $allowedCaptures of the test case.');
         }
+    }
+
+    public function actingAsGuest($guard = null)
+    {
+        parent::actingAsGuest($guard);
+
+        $this->testWorker?->signedIn((string) enum_value($guard ?? $this->app->make('auth')->getDefaultDriver()));
+
+        return $this;
     }
 
     public function be($user, $guard = null)

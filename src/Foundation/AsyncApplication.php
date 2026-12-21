@@ -82,7 +82,16 @@ class AsyncApplication extends Application
      */
     private array $replacedInstances = [];
 
-    /** @var array<string, true> those of $replacedInstances a test replaced, between its requests */
+    /** Told the alias and the object of each per-request service that was built: see observePerRequest(). */
+    private ?Closure $onPerRequestBuilt = null;
+
+    /** Told the alias whose object a test dropped between its requests. */
+    private ?Closure $onDroppedByTest = null;
+
+    /** @var \WeakMap<object, true>|null what a test put in place of a service, also when it has taken it away again */
+    private ?\WeakMap $testDoubles = null;
+
+    /** @var array<string, true> by alias, the services a test replaced, bound anew or extended between its requests */
     private array $replacedByTest = [];
 
     /**
@@ -272,6 +281,8 @@ class AsyncApplication extends Application
         }
 
         if ($this->betweenRequests) {
+            $this->replacedByTest[$alias] = true;
+
             // The object the test's context holds is decorated too, as the resolved one is in any test.
             $key = $this->perRequestKey($alias) ?? $alias;
             $held = RequestContext::current()->find($key);
@@ -396,7 +407,7 @@ class AsyncApplication extends Application
 
         if ($this->betweenRequests) {
             // What the last request, or the test itself, built for the alias would answer before the replacement.
-            $context->unset($this->perRequestKey($alias) ?? $alias);
+            $this->dropByTest($alias);
         }
 
         if ($this->betweenRequests || $context === root_context()) {
@@ -404,6 +415,7 @@ class AsyncApplication extends Application
 
             if ($this->betweenRequests) {
                 $this->replacedByTest[$alias] = true;
+                $this->noteTestDouble($instance);
             }
 
             return parent::instance($abstract, $instance);
@@ -518,8 +530,10 @@ class AsyncApplication extends Application
      */
     protected function dropStaleInstances($abstract)
     {
-        if ($this->betweenRequests) {
+        // A contract bound anew stops being an alias, and the service behind it stays as it is.
+        if ($this->betweenRequests && $abstract === $this->getAlias($abstract)) {
             $this->forgetInstance($abstract);
+            $this->replacedByTest[$abstract] = true;
         }
 
         parent::dropStaleInstances($abstract);
@@ -530,7 +544,7 @@ class AsyncApplication extends Application
         $alias = $this->getAlias($abstract);
 
         if ($this->asyncMode && $this->betweenRequests && $alias !== 'request') {
-            RequestContext::current()->unset($this->perRequestKey($alias) ?? $alias);
+            $this->dropByTest($alias);
         } elseif ($this->asyncMode && RequestContext::current() !== root_context()) {
             // The server's request is the answer for the rest of the request.
             if ($alias === 'request') {
@@ -658,7 +672,41 @@ class AsyncApplication extends Application
             }
         }
 
-        return parent::resolve($abstract, $parameters, $raiseEvents);
+        $resolved = parent::resolve($abstract, $parameters, $raiseEvents);
+
+        if (isset($this->replacedByTest[$alias])) {
+            $this->noteTestDouble($resolved);
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * @param  Closure(string, object): void  $built  told the alias and the object of each per-request service, once it
+     *   is built and its resolving callbacks have run
+     * @param  Closure(string): void  $dropped  told the alias whose object a test replaced or forgot between requests
+     */
+    public function observePerRequest(Closure $built, Closure $dropped): void
+    {
+        $this->onPerRequestBuilt = $built;
+        $this->onDroppedByTest = $dropped;
+    }
+
+    /**
+     * Forget what the test's context holds for the alias.
+     */
+    private function dropByTest(string $alias): void
+    {
+        RequestContext::current()->unset($this->perRequestKey($alias) ?? $alias);
+        $this->onDroppedByTest?->__invoke($alias);
+    }
+
+    private function noteTestDouble(mixed $double): void
+    {
+        if (is_object($double)) {
+            $this->testDoubles ??= new \WeakMap();
+            $this->testDoubles[$double] = true;
+        }
     }
 
     /**
@@ -708,8 +756,7 @@ class AsyncApplication extends Application
 
         if ($this->betweenRequests) {
             foreach ([...$this->scopedInstances, ...array_keys($this->scopedBindings)] as $abstract) {
-                $alias = $this->getAlias($abstract);
-                RequestContext::current()->unset($this->perRequestKey($alias) ?? $alias);
+                $this->dropByTest($this->getAlias($abstract));
             }
         }
     }
@@ -841,6 +888,7 @@ class AsyncApplication extends Application
         // fire here too: parent::resolve() is bypassed for scoped services, and it is the
         // only other place that fires them.
         $this->fireResolvingCallbacks($alias, $instance);
+        $this->onPerRequestBuilt?->__invoke($alias, $instance);
 
         return $instance;
     }
@@ -1164,7 +1212,7 @@ class AsyncApplication extends Application
      *   the objects it is given
      * @param  array<string, object[]>  $alsoPerRequest  name => objects of the request the container does not know
      * @return array<string, array<string, string>> shared alias => (path to the captured
-     *   object => the per-request alias it serves)
+     *   object => the per-request alias it serves), the path empty where the service itself is one of $alsoPerRequest
      */
     public function perRequestCaptures(bool $exceptTestDoubles = false, array $alsoPerRequest = []): array
     {
@@ -1174,15 +1222,29 @@ class AsyncApplication extends Application
             return [];
         }
 
-        $doubles = $exceptTestDoubles
-            ? array_filter(array_intersect_key($this->instances, $this->replacedByTest), is_object(...))
-            : [];
-        $audit = PerRequestCaptureAudit::against($identity, [$this, ...array_values($doubles)]);
+        $doubles = [];
+
+        if ($exceptTestDoubles) {
+            foreach ($this->testDoubles ?? [] as $double => $_) {
+                $doubles[] = $double;
+            }
+        }
+
+        $audit = PerRequestCaptureAudit::against($identity, [$this, ...$doubles]);
         $found = [];
 
         foreach ($this->instances as $alias => $instance) {
-            if (! is_object($instance) || $instance === $this || $audit->isPerRequest($instance)
-                || isset($doubles[$alias])) {
+            if (! is_object($instance) || $instance === $this || in_array($instance, $doubles, true)) {
+                continue;
+            }
+
+            foreach ($alsoPerRequest as $name => $objects) {
+                if (in_array($instance, $objects, true)) {
+                    $found[$alias] = ['' => $name];
+                }
+            }
+
+            if ($audit->isPerRequest($instance)) {
                 continue;
             }
 
@@ -1197,11 +1259,13 @@ class AsyncApplication extends Application
     }
 
     /**
-     * Whether a per-request service was built with another one inside, and so answers for one request only.
+     * An audit against the per-request services the current request holds so far.
+     *
+     * @param  array<string, object[]>  $also  name => further objects of the request
      */
-    public function holdsPerRequest(object $service): bool
+    public function perRequestAudit(array $also = []): PerRequestCaptureAudit
     {
-        return PerRequestCaptureAudit::against($this->perRequestIdentity(), [$this])->capturesIn($service) !== [];
+        return PerRequestCaptureAudit::against($this->perRequestIdentity() + $also, [$this]);
     }
 
     /**

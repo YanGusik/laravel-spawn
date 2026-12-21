@@ -74,6 +74,7 @@ Route::get('/weather', fn () => Http::get('https://weather.test/today')->json('s
 Route::get('/charge', fn (Gateway $gateway) => $gateway->charge(5));
 Route::get('/cookie', fn () => (string) Cookie::hasQueued('seen'));
 Route::get('/cached', fn () => Cache::remember('answer', 60, fn () => (string) random_int(1, PHP_INT_MAX)));
+Route::get('/cached-user', fn (Request $request) => Cache::remember('user', 60, fn () => $request->user())->name);
 Route::get('/now', fn () => now()->toDateString());
 Route::get('/console', fn () => var_export(app()->runningInConsole(), true));
 
@@ -123,6 +124,12 @@ Route::get('/broken/replaced', function () {
 
     return 'replaced';
 });
+Route::get('/broken/kept-session', function (Request $request, KeptUser $kept) {
+    $kept->session = $request->session();
+
+    return 'kept';
+});
+Route::get('/broken/current-user', fn () => app('current_user')->name);
 Route::get('/broken/whoami/fail', fn (CurrentUser $user) => throw new RuntimeException('after '.$user->name()));
 Route::post('/broken/orders', function (Request $request) {
     DB::beginTransaction();

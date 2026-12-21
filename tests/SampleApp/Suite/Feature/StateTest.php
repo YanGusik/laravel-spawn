@@ -94,6 +94,15 @@ class StateTest extends TestCase
         $this->followingRedirects()->get('/dashboard')->assertOk()->assertSee('login form');
     }
 
+    public function test_a_setting_equal_to_what_a_request_left_is_the_test_s(): void
+    {
+        $this->get('/settings/change');
+        config(['app.note' => 'left by a request']);
+        app()->setLocale('fr');
+
+        $this->getJson('/settings')->assertJson(['debug_note' => 'left by a request', 'locale' => 'fr']);
+    }
+
     public function test_what_the_test_deferred_runs_once(): void
     {
         $runs = 0;

@@ -3,8 +3,6 @@
 namespace Spawn\Laravel\Testing;
 
 use Closure;
-use Illuminate\Http\Request;
-use Illuminate\Routing\UrlGenerator;
 use ReflectionObject;
 use ReflectionProperty;
 
@@ -13,8 +11,8 @@ use ReflectionProperty;
  *
  * A request gets the object itself, so that the test sees in the variable it holds what the request did; before each
  * request its properties are set back, so that none sees what another did. Objects inside the service are set back by
- * identity alone: one that a request changed stays changed. A service with a per-request service of the test inside
- * goes to the request as a copy, see {@see TestWorker}.
+ * identity alone: one that a request changed stays changed. A service that holds an auth manager, a session or a
+ * request cannot be handed over so, and has {@see ServiceChanges}.
  */
 final class ServiceState
 {
@@ -44,10 +42,9 @@ final class ServiceState
     }
 
     /**
-     * Set the service back to the state it had when this object was made, and return it. A URL generator is put on
-     * $request.
+     * Set the service back to the state it had when this object was made, and return it.
      */
-    public function restore(Request $request): object
+    public function restore(): object
     {
         foreach ($this->values as [$property, $value]) {
             $property->setRawValue($this->service, $value);
@@ -61,10 +58,6 @@ final class ServiceState
                     unset($this->$name);
                 }, $this->service, $property->getDeclaringClass()->getName())();
             }
-        }
-
-        if ($this->service instanceof UrlGenerator) {
-            $this->service->setRequest($request);
         }
 
         return $this->service;

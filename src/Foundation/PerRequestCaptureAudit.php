@@ -122,14 +122,15 @@ final class PerRequestCaptureAudit
     private function walkProperties(object $subject, string $path, int $depth, array &$seen, array &$found): void
     {
         foreach ($this->propertiesOf($subject) as $property) {
-            if ($property->isStatic() || ! $property->isInitialized($subject)) {
+            // A hook answers for whoever asks, from the request's context as a rule: what it returns is not held here.
+            if ($property->isStatic() || $property->isVirtual() || ! $property->isInitialized($subject)) {
                 continue;
             }
 
             $step = $property->getName();
 
             $this->walk(
-                $property->getValue($subject),
+                $property->getRawValue($subject),
                 $path === '' ? $step : $path . '->' . $step,
                 $depth,
                 0,

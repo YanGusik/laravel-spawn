@@ -47,12 +47,14 @@ final class WrittenValue
     }
 
     /**
-     * Take in that the test has just written the item under $path, in dot notation, though the value may be the one the
-     * last request left there.
+     * Take in that the test has just written the value, or in an array the item under $path, in dot notation, though it
+     * may be the very one the last request left there.
      */
-    public function writtenByTest(string $path): void
+    public function writtenByTest(?string $path = null): void
     {
-        if (is_array($this->left)) {
+        if ($path === null) {
+            $this->left = new \stdClass();
+        } elseif (is_array($this->left)) {
             Arr::forget($this->left, $path);
         }
     }

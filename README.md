@@ -159,11 +159,12 @@ tests that extend PHPUnit's own `TestCase` are not affected.
 `config()`, the locale, `travelTo()`. What a *request* sets ends with it, except for the session. After
 a response the test sees what the request left: `Auth::user()`, `assertAuthenticated()`, session
 assertions. A service the test resolves only then is a copy of the request's. An auth guard, a session store
-or a service built with one, kept in a variable from before the request, does not follow it: ask the
-container again.
+or a service that holds one, or the request, does not follow the request when kept in a variable from
+before it: ask the container again.
 
 **A test also fails** when, after a request, a shared service holds an object of that request, such as
-its user, session or `Request`, even if the response was right. Name a service that is right to do so in the test case:
+its user, session or `Request`, even if the response was right. Services the test itself registers are
+its fakes and are not checked. Name a service that is right to do so in the test case:
 
 ```php
 protected array $allowedCaptures = [\App\Services\Audited::class];
@@ -179,8 +180,8 @@ protected array $allowedCaptures = [\App\Services\Audited::class];
   *spawns* does not, and its query throws (to stderr, if the request does not wait for the coroutine). Such a test needs `DatabaseTruncation` and a database other
   than `:memory:`.
 - A coroutine still running after the response is waited for, up to 5 seconds, then cancelled.
-- `config()`, `setLocale()` or `Log::withContext()` in the test with the very value the last request left goes unnoticed,
-  and the next request starts without it.
+- What the test sets with the very value the last request left goes unnoticed, and the next request starts
+  without it, for `Log::withContext()`, `View::share()` and the permission team.
 - `Inertia::share()` called in the test itself does not reach its requests.
 - The `array` cache store lives as long as the test, not the request, in place of a real store.
 - Artisan commands and queued jobs the test runs itself get the same application, in async mode.

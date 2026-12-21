@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Fixed
+- A queued listener and an event with `ShouldDispatchAfterCommit` ended the request with a 500: `AsyncDispatcher` was registered without the queue and transaction manager resolvers Laravel gives its own dispatcher
+- `async.diagnostics` and `async:audit` no longer read a property hook as something the service holds
 - Fakes and recordings of `Http` and `Process` outlived the application outside async mode, so one test of a suite saw those of the tests before it: the state sat in the root context under one key for every factory. It is now each factory's own
 - With `async.server.https` on and TrustProxies trusting an `X-Forwarded-Proto: http`, `$request->isSecure()` was false while `URL::forceScheme('https')` built `https://` links, so `URL::hasValidSignature()` rejected signed URLs the application itself generated ([#110](https://github.com/YanGusik/laravel-spawn/issues/110), item 7). Request conversion now aligns a forwarded protocol with the forced HTTPS scheme, so the request, URL generator and signature check agree.
 - A server-rendered `500` for a response that failed before its first byte kept the failed response's headers: a `StreamedResponse` failing before body output could send the download's `Content-Disposition` and middleware headers on the error ([#110](https://github.com/YanGusik/laravel-spawn/issues/110), item 8). The fallback calls `resetHeaders()` first. `ServerMetrics::render()` no longer doubles `worker_` for counters such as `worker_wire_dropped_total`, and types the monotonic sum/sample counters (`sojourn_sum_ns`, `service_sum_ns`, `sojourn_samples`, `paused_total_ns`, `tls_handshake_ns_sum`, `tls_handshake_ns_count`) as Prometheus counters instead of gauges.
