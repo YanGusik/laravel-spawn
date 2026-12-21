@@ -131,6 +131,56 @@ one request; under coroutines it is state shared between requests.
 
 ---
 
+## Testing your application in worker mode
+
+`php artisan test` boots an application the ordinary way, so a service that keeps the user of one
+request for the next passes its tests and fails in production. One line in `tests/TestCase.php`
+runs the same feature tests against the application booted as a worker:
+
+```php
+abstract class TestCase extends \Illuminate\Foundation\Testing\TestCase
+{
+    use \Spawn\Laravel\Testing\RunsAsWorker;
+}
+```
+
+Requests run **one at a time**: the mode finds state that leaks from one request to the next, and
+**not races between concurrent requests**. Only requests sent through the test case (`$this->get()`
+and the like) are served as a worker's. `Livewire::test()` sends its own past the test case, so a suite
+made of those is hardly covered.
+
+It needs TrueAsync PHP and `bootstrap/app.php` returning an `AsyncApplication`. With
+`ASYNC_TEST_WORKER=false` in the environment the suite runs the ordinary way: a test that passes so and
+fails in worker mode has met a defect of worker mode. Pest, `--parallel` and `php artisan test` work as usual;
+tests that extend PHPUnit's own `TestCase` are not affected.
+
+**What a test may expect.** Every request gets per-request state of its own, as in a worker. What the
+*test* sets reaches all its requests: `actingAs()`, `withSession()`, fakes, `mock()`, `instance()`,
+`config()`, the locale, `travelTo()`. What a *request* sets ends with it, except for the session. After
+a response the test sees what the request left: `Auth::user()`, `assertAuthenticated()`, session
+assertions. A service the test resolves only then is a copy of the request's.
+
+**A test also fails** when, after a request, a shared service holds an object of that request, even if
+the response was right. Name a service that is right to do so in the test case:
+
+```php
+protected array $allowedCaptures = [\App\Services\Audited::class];
+```
+
+**Limits**
+
+- `RefreshDatabase` and `DatabaseTransactions` hold a transaction, and under the PDO pool a
+  transaction belongs to one coroutine. The test and its requests share one; a coroutine the request
+  *spawns* does not, and its query throws. Such a test needs `DatabaseTruncation` and a database other
+  than `:memory:`.
+- A coroutine still running after the response is waited for, up to 5 seconds, then cancelled.
+- The `array` cache store lives as long as the test, not the request, in place of a real store.
+- Artisan commands and queued jobs the test runs itself get the same application, in async mode.
+- An object inside a per-request service the test holds is not set back between requests, only the
+  service's own properties are.
+
+---
+
 ## Docker quick start
 
 ### TrueAsyncServer (better)

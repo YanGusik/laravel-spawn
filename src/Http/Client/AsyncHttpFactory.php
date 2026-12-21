@@ -45,7 +45,7 @@ class AsyncHttpFactory extends Factory
         'allowedStrayRequestUrls',
     ];
 
-    private const CTX_KEY = 'http-client.state';
+    public const CTX_KEY = 'http-client.state';
 
     /**
      * The context the last state came from, held so that its object handle cannot be handed

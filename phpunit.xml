@@ -6,6 +6,8 @@
     <testsuites>
         <testsuite name="Tests">
             <directory>tests</directory>
+            <!-- An application with a suite of its own, run by WorkerModeSuiteTest. -->
+            <exclude>tests/SampleApp</exclude>
         </testsuite>
     </testsuites>
 </phpunit>

@@ -45,7 +45,7 @@ class AsyncProcessFactory extends Factory
         'preventStrayProcesses',
     ];
 
-    private const CTX_KEY = 'process.state';
+    public const CTX_KEY = 'process.state';
 
     /**
      * The context the last state came from, held so that its object handle cannot be handed

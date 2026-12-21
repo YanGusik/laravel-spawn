@@ -1,0 +1,77 @@
+<?php
+
+namespace Spawn\Laravel\Tests\SampleApp\Suite\Feature;
+
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
+use Spawn\Laravel\Tests\SampleApp\Suite\TestCase;
+
+class AuthTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_a_guest_is_sent_to_the_login_form(): void
+    {
+        $this->get('/dashboard')->assertRedirect('/login');
+        $this->assertGuest();
+    }
+
+    public function test_acting_as_lasts_for_every_request_of_the_test(): void
+    {
+        $this->actingAs($this->user('ann'));
+
+        $this->get('/dashboard')->assertOk()->assertSee('Hello ann');
+        $this->get('/dashboard')->assertOk()->assertSee('Hello ann');
+        $this->assertAuthenticated();
+    }
+
+    public function test_acting_as_another_user_replaces_the_first(): void
+    {
+        $this->actingAs($this->user('ann'))->get('/dashboard')->assertSee('Hello ann');
+        $this->actingAs($this->user('bob'))->get('/dashboard')->assertSee('Hello bob');
+        $this->actingAsGuest()->get('/dashboard')->assertRedirect('/login');
+    }
+
+    public function test_a_login_is_seen_by_the_test_and_by_the_next_request(): void
+    {
+        $ann = $this->user('ann');
+
+        $this->post('/login', ['email' => 'ann@example.com', 'password' => 'secret'])->assertRedirect('/dashboard');
+
+        $this->assertAuthenticatedAs($ann);
+        $this->assertSame('ann', Auth::user()->name);
+        $this->get('/dashboard')->assertSee('Hello ann');
+    }
+
+    public function test_a_logout_ends_what_acting_as_began(): void
+    {
+        $this->actingAs($this->user('ann'));
+
+        $this->post('/logout')->assertRedirect('/login')->assertSessionHas('status', 'Signed out');
+
+        $this->assertGuest();
+        $this->get('/dashboard')->assertRedirect('/login');
+    }
+
+    public function test_a_failed_login_flashes_its_error_for_one_request(): void
+    {
+        $this->from('/login')->post('/login', ['email' => 'ann@example.com', 'password' => 'wrong'])
+            ->assertRedirect('/login')
+            ->assertSessionHasErrors('email');
+
+        $this->assertGuest();
+    }
+
+    public function test_the_login_limit_counts_across_requests(): void
+    {
+        // The limiter counts in the cache, which on a real store keeps what the other tests of the run sent.
+        Cache::flush();
+
+        foreach (range(1, 3) as $attempt) {
+            $this->post('/login', ['email' => 'ann@example.com', 'password' => 'wrong'])->assertRedirect();
+        }
+
+        $this->post('/login', ['email' => 'ann@example.com', 'password' => 'wrong'])->assertTooManyRequests();
+    }
+}

@@ -45,6 +45,25 @@ class FacadeSwapDuringRequestTest extends AsyncTestCase
         $this->assertSame(['guest', 'guest'], $results['b']);
     }
 
+    public function test_a_test_between_its_requests_swaps_for_all_of_them(): void
+    {
+        $results = $this->runParallel(['test' => function () {
+            $console = [$this->app->runningInConsole()];
+            $this->app->betweenRequests(true);
+            $console[] = $this->app->runningInConsole();
+            SwapTenantFacade::getFacadeRoot()->id;
+            SwapTenantFacade::swap($double = new SwapTenant('double'));
+            $between = SwapTenantFacade::getFacadeRoot() === $double;
+            $this->app->betweenRequests(false);
+
+            return [$console, $between, SwapTenantFacade::getFacadeRoot()->id];
+        }]);
+        $later = $this->runParallel(['request' => fn () => $this->app->make('swap.tenant')->id]);
+
+        $this->assertSame([[false, true], true, 'double'], $results['test']);
+        $this->assertSame('double', $later['request']);
+    }
+
     public function test_a_concurrent_request_does_not_get_it_and_the_swapping_one_does(): void
     {
         $results = $this->runParallel([

@@ -35,12 +35,24 @@ final class RequestContext
     /**
      * Mark the current scope as the request's own, for a server the extension gives no request
      * scope. Called first thing in the coroutine that serves the request.
+     *
+     * @param  Context|null  $context  the context to keep the request's state in, when it is not the scope's own:
+     *   a test serves its requests one after another in one coroutine, each with a context of its own. The mark
+     *   holds it weakly, so the caller keeps it alive.
      */
-    public static function begin(): void
+    public static function begin(?Context $context = null): void
     {
-        $context = current_context();
+        $scope = current_context();
 
-        $context->set(self::BOUNDARY, \WeakReference::create($context), replace: true);
+        $scope->set(self::BOUNDARY, \WeakReference::create($context ?? $scope), replace: true);
+    }
+
+    /**
+     * Remove the mark begin() put on the current scope.
+     */
+    public static function end(): void
+    {
+        current_context()->unset(self::BOUNDARY);
     }
 
     /**

@@ -33,7 +33,25 @@ final class WorkerBootstrap
         self::switchToAsync($app);
     }
 
-    private static function configure(Application $app): void
+    /**
+     * run() for an application a test boots: a private in-memory SQLite database, Laravel's default for tests, stays
+     * off the pool, which cannot take it, and keeps the connection boot opened with everything in it. The test and its
+     * requests share one coroutine, so one handle serves them. For the same reason a pool opens one connection ahead,
+     * not several, and runs no health check, whose coroutine would outlive every request.
+     */
+    public static function runForTests(Application $app): void
+    {
+        $config = $app->make('config');
+
+        if ($config->get('async.db_pool.enabled')) {
+            $config->set(['async.db_pool.min' => 1, 'async.db_pool.healthcheck_interval' => 0]);
+        }
+
+        self::configure($app, poolMemoryDatabases: false);
+        self::switchToAsync($app);
+    }
+
+    private static function configure(Application $app, bool $poolMemoryDatabases = true): void
     {
         /* A deferred provider loaded by the first request that asks for its service would
          * register and boot inside that request: its configuration, listeners and the
@@ -48,7 +66,7 @@ final class WorkerBootstrap
             $app->register($provider);
         }
 
-        self::configureDatabasePool($app);
+        self::configureDatabasePool($app, $poolMemoryDatabases);
 
         // Redis needs the same treatment: one shared connection would let concurrent
         // coroutines interleave commands on a single socket.
@@ -194,7 +212,7 @@ final class WorkerBootstrap
         $app->loadDeferredProviders();
     }
 
-    private static function configureDatabasePool(Application $app): void
+    private static function configureDatabasePool(Application $app, bool $poolMemoryDatabases = true): void
     {
         $config = $app->make('config');
         $pool   = $config->get('async.db_pool', []);
@@ -204,11 +222,18 @@ final class WorkerBootstrap
         }
 
         $poolOptions = PoolAttributes::forPool($pool);
+        $unpooled = [];
 
         foreach ($config->get('database.connections', []) as $name => $connection) {
             // The options still go on: without the pool this connection would be one handle
             // for every coroutine. Named here, so its first query's refusal is not a surprise.
             if (($connection['driver'] ?? null) === 'sqlite' && ($connection['database'] ?? null) === ':memory:') {
+                if (! $poolMemoryDatabases) {
+                    $unpooled[$name] = true;
+
+                    continue;
+                }
+
                 error_log("[async] connection '{$name}' is a private in-memory SQLite database, which the "
                     .'PDO pool cannot take: its first query will throw. A database shared between '
                     ."coroutines is 'file:<name>?mode=memory&cache=shared'");
@@ -225,7 +250,7 @@ final class WorkerBootstrap
         }
 
         $db = $app->make('db');
-        $purged = $db->getConnections();
+        $purged = array_diff_key($db->getConnections(), $unpooled);
 
         // By name: purge() without one reaches the default connection alone.
         foreach (array_keys($purged) as $name) {

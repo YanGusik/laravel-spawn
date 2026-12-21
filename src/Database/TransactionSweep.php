@@ -23,38 +23,42 @@ final class TransactionSweep
      * logged and the others go on.
      *
      * @param  mixed  $app  the container; nothing is done when it never resolved `db`
+     * @param  array<string, int>  $floor  per connection name, the transaction level the request started at: what
+     *   was open before it, as a test's own transaction is, stays open
      * @return list<string>  the names of the connections that were rolled back
      */
-    public static function afterRequest(mixed $app): array
+    public static function afterRequest(mixed $app, array $floor = []): array
     {
         if ($app === null || ! $app->resolved('db')) {
             return [];
         }
 
-        return self::rollBackOpen($app->make('db')->getConnections());
+        return self::rollBackOpen($app->make('db')->getConnections(), $floor);
     }
 
     /**
      * @param  iterable<ConnectionInterface>  $connections
+     * @param  array<string, int>  $floor  see afterRequest()
      * @return list<string>  the names of the connections that were rolled back
      */
-    public static function rollBackOpen(iterable $connections): array
+    public static function rollBackOpen(iterable $connections, array $floor = []): array
     {
         $rolledBack = [];
 
         foreach ($connections as $connection) {
             $level = $connection->transactionLevel();
 
-            if ($level <= 0) {
+            $name = $connection->getName() ?? '(unnamed)';
+            $keep = $floor[$name] ?? 0;
+
+            if ($level <= $keep) {
                 continue;
             }
-
-            $name = $connection->getName() ?? '(unnamed)';
 
             error_log("[async] the request left a transaction open on '{$name}' at level {$level}; rolled back");
 
             try {
-                $connection->rollBack(0);
+                $connection->rollBack($keep);
                 $rolledBack[] = $name;
             } catch (\Throwable $e) {
                 error_log("[async] rolling back '{$name}' failed: ".$e->getMessage());

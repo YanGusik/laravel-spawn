@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The sample application's own suite, as an application would run it. Started by tests/WorkerModeSuiteTest.php, or by
+     hand: vendor/bin/phpunit -c tests/SampleApp -->
+<phpunit bootstrap="../../vendor/autoload.php" cacheDirectory="/tmp/spawn-sample-app-phpunit">
+    <testsuites>
+        <testsuite name="Feature"><directory>Suite/Feature</directory></testsuite>
+        <testsuite name="Defects"><directory>Suite/Defects</directory></testsuite>
+    </testsuites>
+    <php>
+        <env name="APP_ENV" value="testing"/>
+        <env name="APP_BASE_PATH" value="tests/SampleApp"/>
+        <env name="APP_KEY" value="base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="/>
+        <env name="BCRYPT_ROUNDS" value="4"/>
+        <env name="CACHE_STORE" value="array"/>
+        <env name="DB_CONNECTION" value="sqlite"/>
+        <env name="DB_DATABASE" value=":memory:"/>
+        <env name="MAIL_MAILER" value="array"/>
+        <env name="QUEUE_CONNECTION" value="sync"/>
+        <env name="SESSION_DRIVER" value="array"/>
+    </php>
+</phpunit>

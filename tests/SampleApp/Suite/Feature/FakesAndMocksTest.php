@@ -1,0 +1,89 @@
+<?php
+
+namespace Spawn\Laravel\Tests\SampleApp\Suite\Feature;
+
+use Illuminate\Cookie\CookieJar;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cookie;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Queue;
+use Spawn\Laravel\Tests\SampleApp\App\Gateway;
+use Spawn\Laravel\Tests\SampleApp\App\OrderMail;
+use Spawn\Laravel\Tests\SampleApp\App\OrderPlaced;
+use Spawn\Laravel\Tests\SampleApp\App\ShipOrder;
+use Spawn\Laravel\Tests\SampleApp\App\Tenant;
+use Spawn\Laravel\Tests\SampleApp\Suite\TestCase;
+
+class FakesAndMocksTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_event_queue_and_mail_fakes_record_what_requests_did(): void
+    {
+        Event::fake([OrderPlaced::class]);
+        Queue::fake();
+        Mail::fake();
+
+        $this->postJson('/orders', ['item' => 'book'])->assertCreated();
+        $this->postJson('/orders', ['item' => 'pen'])->assertCreated();
+
+        Event::assertDispatchedTimes(OrderPlaced::class, 2);
+        Queue::assertPushed(ShipOrder::class, 2);
+        Mail::assertSent(OrderMail::class, 2);
+    }
+
+    public function test_http_fakes_answer_and_record_requests(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake(['weather.test/*' => Http::response(['sky' => 'clear'])]);
+
+        $this->get('/weather')->assertSee('clear');
+        $this->get('/weather')->assertSee('clear');
+
+        Http::assertSentCount(2);
+    }
+
+    public function test_a_mock_answers_every_request(): void
+    {
+        $this->mock(Gateway::class)->shouldReceive('charge')->twice()->with(5)->andReturn('mocked');
+
+        $this->get('/charge')->assertSee('mocked');
+        $this->get('/charge')->assertSee('mocked');
+    }
+
+    public function test_a_replaced_per_request_service_answers_every_request(): void
+    {
+        $this->get('/tenant')->assertSee('none');
+
+        $tenant = new Tenant();
+        $tenant->name = 'swapped';
+        $this->instance(Tenant::class, $tenant);
+
+        $this->assertSame($tenant, app(Tenant::class));
+        $this->get('/tenant')->assertSee('swapped');
+        $this->get('/tenant')->assertSee('swapped');
+
+        $this->forgetMock(Tenant::class);
+        $this->get('/tenant')->assertSee('none');
+    }
+
+    public function test_a_mocked_facade_of_a_per_request_service_has_the_class_of_the_service(): void
+    {
+        Cookie::shouldReceive('hasQueued')->with('seen')->twice()->andReturn(true);
+        Cookie::shouldReceive('getQueuedCookies')->andReturn([]);
+
+        $this->assertInstanceOf(CookieJar::class, app('cookie'));
+        $this->get('/cookie')->assertOk()->assertSee('1');
+        $this->get('/cookie')->assertOk()->assertSee('1');
+    }
+
+    public function test_middleware_can_be_switched_off(): void
+    {
+        $this->withoutMiddleware();
+
+        $this->actingAs($this->user('ann'))->get('/dashboard')->assertSee('Hello ann');
+        $this->get('/dashboard')->assertSee('Hello ann');
+    }
+}

@@ -183,10 +183,10 @@ visibly; where none is named, nothing will notice the change but a reader.
 10. **`Cookie::shouldReceive()` in async mode mocks the proxy, not the service.**
    `Facade::getMockableClass()` returns `get_class(static::getFacadeRoot())`, and the root
    of a per-request facade is a `ScopedServiceProxy`, so the mock carries that class and
-   satisfies no type-hint the real service would. It reaches tests only: a worker is the
-   only thing that turns async mode on, and `artisan test` does not. Not pinned by a
-   test — Mockery is not installed here, and pulling it in for this alone is not worth a
-   dependency.
+   satisfies no type-hint the real service would. It reaches code that mocks inside a
+   request only: with `Testing\RunsAsWorker` a test mocks between its requests, where the
+   facade stands on the service itself (`AsyncApplication::betweenRequests()`), pinned by
+   `FakesAndMocksTest` of `tests/SampleApp`.
 11. **A connection the pool cannot take throws on its first query, and that is the
    intended outcome.** `PDO::ATTR_POOL_ENABLED` is refused for `PDO::ATTR_PERSISTENT`
    (`ext/pdo/pdo_dbh.c`), for a driver that does not implement pooling — `odbc`, `dblib`
@@ -356,6 +356,9 @@ and `async.diagnostics` reports it.
 
 ## 4. What the test harness cannot reach
 
+- **Races between requests of an application's own suite.** `Testing\RunsAsWorker` serves one
+  request at a time in the test's coroutine, because the transaction of `RefreshDatabase` belongs
+  to it: a request in a coroutine of its own would not see the test's rows.
 - **`request_context()`** is set by the server extension's C code. Under PHPUnit it is
   always `null`, so the suite only exercises the `?? current_context()` fallback. The
   behaviour it guards — a `Scope::inherit()` inside a handler sharing one auth manager

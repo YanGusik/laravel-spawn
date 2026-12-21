@@ -117,6 +117,11 @@ class AsyncApplication extends Application
      */
     private array $bootScopedObjects = [];
 
+    /**
+     * Whether the code running now is a test's own, between the requests it sends: see betweenRequests().
+     */
+    private bool $betweenRequests = false;
+
     /** What 'request' answers outside any request once the container holds none. */
     private ?\Illuminate\Http\Request $fallbackRequest = null;
 
@@ -146,11 +151,43 @@ class AsyncApplication extends Application
      */
     public function runningInConsole(): bool
     {
-        if ($this->asyncMode) {
+        if ($this->asyncMode && ! $this->betweenRequests) {
             return false;
         }
 
         return parent::runningInConsole();
+    }
+
+    /**
+     * Say whether the calls that follow come from a test between its requests, or from a request.
+     *
+     * A test keeps its per-request state in a context, so that `actingAs()` and `assertAuthenticated()` have one to
+     * write to and read from, and is still nobody's request: a service it replaces is replaced for every request it
+     * sends, as from the worker itself, runningInConsole() answers as in any test, and the facades of per-request
+     * services stand on the service rather than on a proxy, so a mock made from one has the service's class.
+     */
+    public function betweenRequests(bool $between): void
+    {
+        $this->betweenRequests = $between;
+
+        if (! $between) {
+            $this->restorePerRequestFacades();
+
+            return;
+        }
+
+        foreach ($this->scopedAliases() as $alias) {
+            $replacement = isset($this->replacedInstances[$alias]) ? $this->instances[$alias] ?? null : null;
+
+            foreach ($this->facadeKeysOf($alias) as $key) {
+                if (! FacadeCache::holdsProxy($key)) {
+                    continue;
+                }
+
+                // The replacement goes back in place of the proxy: a second shouldReceive() has to find the mock there.
+                is_object($replacement) ? FacadeCache::put($key, $replacement) : FacadeCache::forget($key);
+            }
+        }
     }
 
     /**
@@ -344,7 +381,12 @@ class AsyncApplication extends Application
             return $this->replaceRequest($abstract, $instance, $context);
         }
 
-        if ($context === root_context()) {
+        if ($this->betweenRequests) {
+            // What the last request, or the test itself, built for the alias would answer before the replacement.
+            $context->unset($this->perRequestKey($alias) ?? $alias);
+        }
+
+        if ($this->betweenRequests || $context === root_context()) {
             $this->replacedInstances[$alias] = true;
 
             return parent::instance($abstract, $instance);
@@ -457,7 +499,9 @@ class AsyncApplication extends Application
     {
         $alias = $this->getAlias($abstract);
 
-        if ($this->asyncMode && RequestContext::current() !== root_context()) {
+        if ($this->asyncMode && $this->betweenRequests && $alias !== 'request') {
+            RequestContext::current()->unset($this->perRequestKey($alias) ?? $alias);
+        } elseif ($this->asyncMode && RequestContext::current() !== root_context()) {
             // The server's request is the answer for the rest of the request.
             if ($alias === 'request') {
                 return;
@@ -907,7 +951,7 @@ class AsyncApplication extends Application
      */
     private function requestCallbacks(): ?PerRequestCallbacks
     {
-        if (! $this->asyncMode) {
+        if (! $this->asyncMode || $this->betweenRequests) {
             return null;
         }
 
@@ -992,7 +1036,8 @@ class AsyncApplication extends Application
     {
         $name = is_string($provider) ? $provider : $provider::class;
 
-        if ($this->asyncMode && RequestContext::inRequest() && $this->getProvider($provider) === null) {
+        if ($this->asyncMode && ! $this->betweenRequests && RequestContext::inRequest()
+            && $this->getProvider($provider) === null) {
             error_log("[async] {$name} was registered while a request was served: what it configures stays in "
                 ."that request. List it in async.boot_providers to register it at worker start");
         }
@@ -1078,10 +1123,12 @@ class AsyncApplication extends Application
      * lazily built singleton captures. Asked before either, the answer is empty and says
      * nothing about the application.
      *
+     * @param  bool  $exceptReplaced  leave out the services instance() replaced, as a test does with a mock or a fake,
+     *   which records the objects it is given
      * @return array<string, array<string, string>> shared alias => (path to the captured
      *   object => the per-request alias it serves)
      */
-    public function perRequestCaptures(): array
+    public function perRequestCaptures(bool $exceptReplaced = false): array
     {
         $identity = $this->perRequestIdentity();
 
@@ -1093,7 +1140,8 @@ class AsyncApplication extends Application
         $found = [];
 
         foreach ($this->instances as $alias => $instance) {
-            if (! is_object($instance) || $instance === $this || $audit->isPerRequest($instance)) {
+            if (! is_object($instance) || $instance === $this || $audit->isPerRequest($instance)
+                || ($exceptReplaced && isset($this->replacedInstances[$alias]))) {
                 continue;
             }
 
@@ -1369,6 +1417,27 @@ class AsyncApplication extends Application
                 }
             }
         }
+    }
+
+    /**
+     * The per-request services the current request holds so far, by alias.
+     *
+     * @return array<string, object>
+     */
+    public function perRequestInstances(): array
+    {
+        $context = RequestContext::current();
+        $held = [];
+
+        foreach ($this->scopedAliases() as $alias) {
+            $instance = $context->find($this->perRequestKeys[$alias]);
+
+            if (is_object($instance)) {
+                $held[$alias] = $instance;
+            }
+        }
+
+        return $held;
     }
 
     /**

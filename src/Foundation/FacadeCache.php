@@ -26,6 +26,14 @@ final class FacadeCache extends Facade
     }
 
     /**
+     * Empty the entry, so that the facade asks the container again.
+     */
+    public static function forget(string $name): void
+    {
+        unset(static::$resolvedInstance[$name]);
+    }
+
+    /**
      * Stop facades from remembering what they resolve.
      *
      * A proxy in the cache answers per coroutine, but the framework empties entries while

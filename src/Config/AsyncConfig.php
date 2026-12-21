@@ -28,7 +28,7 @@ class AsyncConfig extends Repository
      * instance. The value is the request's copy of the items, or false where a context drops
      * the copy it would inherit.
      */
-    private const CTX_KEY = 'config.overlay';
+    public const CTX_KEY = 'config.overlay';
 
     private bool $async = false;
 
