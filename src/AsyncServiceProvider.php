@@ -40,6 +40,7 @@ class AsyncServiceProvider extends ServiceProvider
         $this->registerLogAdapter();
         $this->registerHttpClientAdapter();
         $this->registerProcessAdapter();
+        $this->registerNotificationAdapter();
         $this->registerThrottleAdapter();
         $this->registerTelescopeAdapter();
 
@@ -786,6 +787,21 @@ class AsyncServiceProvider extends ServiceProvider
         $this->app->singleton(
             \Illuminate\Process\Factory::class,
             \Spawn\Laravel\Process\AsyncProcessFactory::class,
+        );
+    }
+
+    private function registerNotificationAdapter(): void
+    {
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            return;
+        }
+
+        $this->adaptExactly(
+            \Illuminate\Notifications\ChannelManager::class,
+            \Illuminate\Notifications\ChannelManager::class,
+            \Spawn\Laravel\Notifications\AsyncChannelManager::class,
+            static fn (\Illuminate\Notifications\ChannelManager $stock, $app) =>
+                (new \Spawn\Laravel\Notifications\AsyncChannelManager($app))->adopt($stock),
         );
     }
 

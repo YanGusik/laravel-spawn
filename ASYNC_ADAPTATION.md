@@ -29,6 +29,7 @@ In async mode, multiple HTTP requests execute concurrently inside a single PHP w
 | **Database** | [`CoroutineTransactions`](src/Database/CoroutineTransactions.php) | Transaction depth counter |
 | **Translation** | [`AsyncTranslator`](src/Translation/AsyncTranslator.php) | Active locale and fallback (shared `$loaded` cache); the switch that turns `handleMissingKeysUsing()` off inside `has()` and the callback, per coroutine |
 | **Carbon** | [`AsyncCarbonTranslator`](src/Translation/AsyncCarbonTranslator.php) as Carbon's default translator | The locale of dates and intervals, which `App::setLocale()` sets through Carbon's own service provider. `Carbon::setTestNow()` and the rest of Carbon's settings stay process-wide |
+| **Notifications** | [`AsyncChannelManager`](src/Notifications/AsyncChannelManager.php) | `Notification::locale()`, per request until a send uses it, and the locale of a send in progress. The channels stay worker-wide |
 | **Config** | [`AsyncConfig`](src/Config/AsyncConfig.php) | `config()->set()` overlay per coroutine |
 | **Events** | [`AsyncDispatcher`](src/Events/AsyncDispatcher.php) | `defer()` state (deferring flag, deferred queue) |
 | **Facades** | [`ScopedServiceProxy`](src/Foundation/ScopedServiceProxy.php) in the facade cache | Every per-request alias, including the ones a proxy cannot be returned for (`redirect`, `cookie`) |
@@ -66,7 +67,7 @@ and stay one per worker.
 Nothing in these keeps state a request writes, so one worker serving many requests changes
 nothing about them:
 
-Queue, Validation, Filesystem, Notifications, Encryption, Hashing, Pagination, Sanctum,
+Queue, Validation, Filesystem, Encryption, Hashing, Pagination, Sanctum,
 Passport, Scout, Cashier, Horizon.
 
 ## Shared per worker — one object, and no per-request reset

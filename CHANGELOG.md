@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- `Notification::locale()` in one request decided the language of notifications another request was sending or sent next, or was lost to it. The locale belongs to the request that set it and to the send that uses it
 - `App::setLocale()` in a request set the language of Carbon's dates (`diffForHumans()`, `translatedFormat()`) for every overlapping and later request of the worker. Carbon's locale is per request, and one that sets none gets the locale of boot
 - With a provider that uses the log in its `register()` ahead of this package's, as sentry-laravel does to add its channels, the `Log` facade kept Laravel's own manager: one request's `Log::withContext()` tagged the lines of every later one, and `app('log')` had lost the `sentry` channel. The drivers of `Log::extend()` and the shared context move to the adapter, and the facade answers with it
 - `Mail::alwaysTo()`, `alwaysFrom()`, `alwaysReplyTo()` and `alwaysReturnPath()` set in a provider were lost when the worker started with the mail pool on, its default: the mailer was dropped and built again, and a staging environment sent its mail to the real recipients. The mailer stays and gets a pooled transport; one the application set with `setSymfonyTransport()` is left alone
