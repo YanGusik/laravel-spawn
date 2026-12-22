@@ -34,6 +34,6 @@ final class ConnectionCoroutineState
     /** @var 'read'|'write'|'direct'|null */
     public ?string $latestPdoType = null;
 
-    /** The id SQLite gave the row of the coroutine's last insert(), null before the first. */
+    /** The id of the row the coroutine's last insert() added, null before the first. */
     public string|false|null $lastInsertId = null;
 }
