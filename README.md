@@ -376,10 +376,11 @@ return [
     | Database Connection Pool
     |--------------------------------------------------------------------------
     |
-    | When the async server is running, each coroutine gets its own
-    | DatabaseManager instance. The underlying PDO connections are managed
-    | by TrueAsync's built-in pool, so physical connections are reused
-    | across coroutines instead of creating a new one per request.
+    | When the async server is running, the coroutines of a worker share the
+    | configured connections, and TrueAsync's built-in pool gives each one a
+    | physical connection of its own, reused instead of opened per request.
+    | A request that rewrites a connection's settings with config() and calls
+    | DB::purge() gets that connection to itself, closed when it ends.
     |
     */
 
@@ -642,7 +643,7 @@ covered, including the ones that come from other packages.
 The copies live in `overrides/laravel-13/<release>/`, beside the one this package already keeps for
 Telescope, one per upstream variant of each file, and each is frozen against the checksum of the Laravel
 file it was taken from. The variants cover every Laravel 13 from the floor of the `^13.46.0` that
-`composer.json` requires to 13.48.0. A release that moves a file to a variant no copy was taken from leaves
+`composer.json` requires to 13.49.0. A release that moves a file to a variant no copy was taken from leaves
 the application on Laravel's own classes rather than on a copy that has fallen behind; the
 worker writes the reason to stderr at start-up, and `EloquentOverrides::status()` answers it at
 any time. `SPAWN_ELOQUENT_OVERRIDES=0` switches the copies off.

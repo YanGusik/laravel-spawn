@@ -220,7 +220,7 @@ visibly; where none is named, nothing will notice the change but a reader.
    the application has: a copy is never put over a variant it was not taken from, because the
    variant can carry a method the copy would take away (`Relation::clone()`, 13.38.0). The
    variants copied cover every Laravel 13 from 13.46.0, the floor `composer.json` requires
-   (`^13.46.0`, below which composer refuses every 13 for a security advisory), to 13.48.0: a
+   (`^13.46.0`, below which composer refuses every 13 for a security advisory), to 13.49.0: a
    newer 13 installs, and one that moves a copied file is reported at start-up rather than
    refused by composer. The churn is real rather than
    theoretical: `Relation` gained `withConstraints()` and a second flag between 13.2.0 and
@@ -328,6 +328,20 @@ visibly; where none is named, nothing will notice the change but a reader.
    `whenRequestLifecycleIsLongerThan()` handlers go missing. The rest of the kernel is worker-wide
    configuration: `pushMiddleware()`, `appendMiddlewareToGroup()` and the like called during a
    request change it for every later request of the worker.
+
+19. **`DB::getPdo()->lastInsertId()` answers false outside a transaction.** The pool takes the physical
+   connection back as soon as the insert's statement is gone, and the id stays on that connection.
+   `insertGetId()` and `Model::create()` read it in time. For a raw `DB::insert()` on MySQL, MariaDB or
+   SQLite ask `DB::connection()->getLastInsertId()`, or run both calls in one `DB::transaction()`.
+   Holding the statement for a later question would hold a pooled connection for the rest of the request.
+
+20. **A switch to a tenant's database costs that request a connection of its own.** `config()` on a
+   connection's settings and `DB::purge()` inside a request give the request a connection made from them
+   (`AsyncDatabaseManager`), opened on first use and closed at its end, as under php-fpm; it does not come from
+   the worker's pool. With few tenants a connection name per tenant in `config/database.php` keeps a pool for
+   each. A service the worker shares and a request builds first, such as the `database` cache store, takes the
+   connection it finds into a property: built after the switch, it stays on that tenant's database, so give it
+   a connection name of its own. `DB::build()` and `DB::connectUsing()` still register worker-wide, by name.
 
 ---
 

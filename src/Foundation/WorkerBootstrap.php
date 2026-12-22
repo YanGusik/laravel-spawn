@@ -246,7 +246,7 @@ final class WorkerBootstrap
                     ."coroutines is 'file:<name>?mode=memory&cache=shared'");
             }
 
-            $config->set("database.connections.{$name}", self::withPoolOptions(
+            $config->set("database.connections.{$name}", PoolAttributes::addTo(
                 $connection,
                 $poolOptions + self::initSqlOption($app, $connection)
             ));
@@ -299,37 +299,5 @@ final class WorkerBootstrap
         $own = $connection['options'][$attribute] ?? [];
 
         return [$attribute => array_values(array_merge((array) $own, $statements))];
-    }
-
-    /**
-     * The connection's options with the pool's added, and those of each read, write and direct entry that
-     * names options of its own: Laravel merges such an entry over the connection with array_merge(), so its
-     * options replace the connection's. An entry is a map, or a list Laravel picks one of at random.
-     *
-     * @param  array<string, mixed>  $connection
-     * @param  array<int, mixed>  $poolOptions
-     * @return array<string, mixed>
-     */
-    private static function withPoolOptions(array $connection, array $poolOptions): array
-    {
-        $connection['options'] = array_replace($connection['options'] ?? [], $poolOptions);
-
-        foreach (['read', 'write', 'direct'] as $type) {
-            if (! is_array($connection[$type] ?? null)) {
-                continue;
-            }
-
-            $entries = isset($connection[$type][0]) ? $connection[$type] : [$connection[$type]];
-
-            foreach ($entries as $index => $entry) {
-                if (is_array($entry) && array_key_exists('options', $entry)) {
-                    $entries[$index]['options'] = array_replace((array) $entry['options'], $poolOptions);
-                }
-            }
-
-            $connection[$type] = isset($connection[$type][0]) ? $entries : $entries[0];
-        }
-
-        return $connection;
     }
 }

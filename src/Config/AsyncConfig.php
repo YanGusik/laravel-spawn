@@ -144,6 +144,14 @@ class AsyncConfig extends Repository
     }
 
     /**
+     * What the key holds for a request that has written nothing.
+     */
+    public function configured(string $key): mixed
+    {
+        return Arr::get($this->items, $key);
+    }
+
+    /**
      * @param  string[]  $keys
      */
     private function reportRootContextWrite(array $keys): void
