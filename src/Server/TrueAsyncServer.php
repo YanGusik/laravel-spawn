@@ -727,11 +727,8 @@ class TrueAsyncServer implements ServerInterface
             $server['HTTP_'.strtoupper(str_replace('-', '_', $name))] = $value;
         }
 
-        /* With `https` on, every request is HTTPS even if a trusted proxy forwarded
-         * X-Forwarded-Proto: http. TrustProxies would otherwise let that header override
-         * HTTPS=on and make isSecure(), generated URLs and signed URLs disagree. */
-        if ($forcedHttps && array_key_exists('HTTP_X_FORWARDED_PROTO', $server)) {
-            $server['HTTP_X_FORWARDED_PROTO'] = 'https';
+        if ($forcedHttps) {
+            $server = ForcedHttps::apply($server);
         }
 
         $converted = new Request(
