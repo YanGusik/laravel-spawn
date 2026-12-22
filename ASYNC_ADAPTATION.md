@@ -28,6 +28,7 @@ In async mode, multiple HTTP requests execute concurrently inside a single PHP w
 | **Routing** | [`AsyncRouter`](src/Routing/AsyncRouter.php) | Current route and request; `respondWithRoute()` runs a copy of the named route for the request being served |
 | **Database** | [`CoroutineTransactions`](src/Database/CoroutineTransactions.php) | Transaction depth counter |
 | **Translation** | [`AsyncTranslator`](src/Translation/AsyncTranslator.php) | Active locale and fallback (shared `$loaded` cache); the switch that turns `handleMissingKeysUsing()` off inside `has()` and the callback, per coroutine |
+| **Carbon** | [`AsyncCarbonTranslator`](src/Translation/AsyncCarbonTranslator.php) as Carbon's default translator | The locale of dates and intervals, which `App::setLocale()` sets through Carbon's own service provider. `Carbon::setTestNow()` and the rest of Carbon's settings stay process-wide |
 | **Config** | [`AsyncConfig`](src/Config/AsyncConfig.php) | `config()->set()` overlay per coroutine |
 | **Events** | [`AsyncDispatcher`](src/Events/AsyncDispatcher.php) | `defer()` state (deferring flag, deferred queue) |
 | **Facades** | [`ScopedServiceProxy`](src/Foundation/ScopedServiceProxy.php) in the facade cache | Every per-request alias, including the ones a proxy cannot be returned for (`redirect`, `cookie`) |
@@ -130,7 +131,7 @@ $user->update(['name' => '...']);  // ✅
 // Dependency injection — resolved per request for scoped services
 public function __construct(Request $request) { ... }  // ✅
 
-// Middleware setting locale — AsyncTranslator handles this
+// Middleware setting locale — AsyncTranslator and AsyncCarbonTranslator handle this
 App::setLocale($user->locale);   // ✅
 
 // View::share() in middleware — AsyncViewFactory handles this

@@ -38,6 +38,7 @@ use Spawn\Laravel\Log\RequestLogContext;
 use Spawn\Laravel\Permission\AsyncPermissionRegistrar;
 use Spawn\Laravel\Process\AsyncProcessFactory;
 use Spawn\Laravel\Routing\AsyncRouter;
+use Spawn\Laravel\Translation\AsyncCarbonTranslator;
 use Spawn\Laravel\Translation\AsyncTranslator;
 use Spawn\Laravel\View\AsyncViewFactory;
 use WeakMap;
@@ -105,6 +106,8 @@ final class TestWorker
     private readonly WrittenValue $locale;
 
     private readonly WrittenValue $fallbackLocale;
+
+    private readonly WrittenValue $carbonLocale;
 
     /** @var list<WrittenValue> those above among them */
     private array $values;
@@ -175,6 +178,7 @@ final class TestWorker
             new WrittenValue(RequestLogContext::KEY),
             $this->locale = new WrittenValue(AsyncTranslator::CTX_KEY),
             $this->fallbackLocale = new WrittenValue(AsyncTranslator::CTX_FALLBACK),
+            $this->carbonLocale = new WrittenValue(AsyncCarbonTranslator::CTX_KEY),
             new WrittenValue(AsyncViewFactory::CTX_KEY),
             new WrittenValue(AsyncPermissionRegistrar::CTX_TEAM_ID),
         ];
@@ -509,9 +513,9 @@ final class TestWorker
         foreach ($keys as $key) {
             $this->config->writtenByTest($key);
 
-            // setLocale() and setFallbackLocale() write the configuration and the translator together.
+            // setLocale() and setFallbackLocale() write the configuration and the translators together.
             match ($key) {
-                'app.locale' => $this->locale->writtenByTest(),
+                'app.locale' => [$this->locale->writtenByTest(), $this->carbonLocale->writtenByTest()],
                 'app.fallback_locale' => $this->fallbackLocale->writtenByTest(),
                 default => null,
             };

@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- `App::setLocale()` in a request set the language of Carbon's dates (`diffForHumans()`, `translatedFormat()`) for every overlapping and later request of the worker. Carbon's locale is per request, and one that sets none gets the locale of boot
 - With a provider that uses the log in its `register()` ahead of this package's, as sentry-laravel does to add its channels, the `Log` facade kept Laravel's own manager: one request's `Log::withContext()` tagged the lines of every later one, and `app('log')` had lost the `sentry` channel. The drivers of `Log::extend()` and the shared context move to the adapter, and the facade answers with it
 - `Mail::alwaysTo()`, `alwaysFrom()`, `alwaysReplyTo()` and `alwaysReturnPath()` set in a provider were lost when the worker started with the mail pool on, its default: the mailer was dropped and built again, and a staging environment sent its mail to the real recipients. The mailer stays and gets a pooled transport; one the application set with `setSymfonyTransport()` is left alone
 - Two markdown mails rendered at once switched each other's `mail` view namespace: one got HTML in its text part, or failed with `View [themes.default] not found`. `View::replaceNamespace()` called in a request now holds in the coroutine that called it and, for the request's coroutines that replaced nothing, in the request; `addNamespace()` stays the worker's
