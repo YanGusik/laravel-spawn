@@ -23,6 +23,20 @@ use Throwable;
 class AsyncLogManager extends \Illuminate\Log\LogManager
 {
     /**
+     * Take over what was registered on the manager this one replaces: the drivers of
+     * `Log::extend()`, bound to this manager from now on, and the shared context. The channels
+     * it built are not taken: they keep a request's context in themselves, and are built again.
+     */
+    public function adopt(\Illuminate\Log\LogManager $replaced): void
+    {
+        foreach ($replaced->customCreators as $driver => $creator) {
+            $this->extend($driver, $creator);
+        }
+
+        $this->shareContext($replaced->sharedContext());
+    }
+
+    /**
      * @param  string  $name
      * @param  array|null  $config
      * @return \Psr\Log\LoggerInterface

@@ -726,6 +726,10 @@ class AsyncServiceProvider extends ServiceProvider
      * LogServiceProvider is registered from Application::__construct and is not deferred, so
      * a plain singleton() here replaces its binding for good — no extend() dance of the kind
      * the translator needs. What the replacement changes is in {@see AsyncLogManager}.
+     *
+     * A provider registered earlier may have used the log already, as sentry-laravel does to add
+     * its channels. Those drivers move to the replacement, and the facade lets go of the manager
+     * it resolved, which would otherwise answer it for the life of the worker.
      */
     private function registerLogAdapter(): void
     {
@@ -733,7 +737,14 @@ class AsyncServiceProvider extends ServiceProvider
             return;
         }
 
+        $resolved = $this->app->resolved('log') ? $this->app->make('log') : null;
+
         $this->app->singleton('log', fn ($app) => new \Spawn\Laravel\Log\AsyncLogManager($app));
+
+        if ($resolved instanceof \Illuminate\Log\LogManager) {
+            $this->app->make('log')->adopt($resolved);
+            \Spawn\Laravel\Foundation\FacadeCache::forget('log');
+        }
     }
 
     /**
