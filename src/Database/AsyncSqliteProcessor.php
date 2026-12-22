@@ -7,7 +7,7 @@ use Illuminate\Database\Query\Processors\SQLiteProcessor;
 
 /**
  * Takes the id of an inserted row from the connection, which reads it in time, rather than from the pooled PDO:
- * see AsyncSqliteConnection::insert().
+ * see RemembersInsertId.
  */
 class AsyncSqliteProcessor extends SQLiteProcessor
 {
