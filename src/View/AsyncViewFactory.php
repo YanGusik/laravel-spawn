@@ -94,6 +94,10 @@ class AsyncViewFactory extends Factory
     public function bootCompleted(): void
     {
         $this->async = true;
+
+        if ($this->finder instanceof AsyncViewFinder) {
+            $this->finder->bootCompleted();
+        }
     }
 
     /**

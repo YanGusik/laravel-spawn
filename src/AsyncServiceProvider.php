@@ -660,9 +660,18 @@ class AsyncServiceProvider extends ServiceProvider
             \Illuminate\View\Factory::class,
             \Spawn\Laravel\View\AsyncViewFactory::class,
             static function (\Illuminate\View\Factory $stock, $app): \Spawn\Laravel\View\AsyncViewFactory {
+                $finder = $stock->getFinder();
+
+                if ($finder::class === \Illuminate\View\FileViewFinder::class) {
+                    $finder = new \Spawn\Laravel\View\AsyncViewFinder($finder);
+                } else {
+                    error_log('[async] the view finder is '.$finder::class.', not '.\Illuminate\View\FileViewFinder::class
+                        .': it is left as it is, and a namespace one request replaces is replaced for all of them');
+                }
+
                 $factory = new \Spawn\Laravel\View\AsyncViewFactory(
                     $stock->getEngineResolver(),
-                    $stock->getFinder(),
+                    $finder,
                     $stock->getDispatcher(),
                 );
 
