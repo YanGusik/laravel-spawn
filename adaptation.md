@@ -155,6 +155,7 @@
 |---|---|---|
 | `Number::useLocale('de')` per-request | Меняет глобальный static — утечка между корутинами | Передавать locale параметром: `Number::format($n, locale: 'de')` |
 | `Number::withLocale('de', fn() => ...)` | Безопасен если callback без I/O; опасен если callback содержит yield point (DB, HTTP) | Передавать locale параметром |
+| `Carbon::setTestNow()` / `withTestNow()` при обработке запроса | Подменяет часы всего процесса: пока callback не вернулся, эту дату читают все запросы | Передавать дату параметром |
 | `once()` на singleton-сервисе | WeakMap кэширует по объекту — singleton = один кэш на все корутины | Не использовать `once()` с per-request данными на синглтонах (антипаттерн и в Octane) |
 
 Тесты воспроизведения: `tests/StaticStateBugsTest.php`

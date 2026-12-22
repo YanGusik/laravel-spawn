@@ -810,7 +810,8 @@ class AsyncServiceProvider extends ServiceProvider
      *
      * The alias resolves the framework class through the container, so a binding here
      * reaches every route that names `throttle`, and an application that binds its own
-     * throttle keeps it — the container answers the last binding.
+     * throttle keeps it — the container answers the last binding. `RateLimiter::attempt()` is the
+     * same decision made by hand, and goes with it.
      */
     private function registerThrottleAdapter(): void
     {
@@ -825,6 +826,13 @@ class AsyncServiceProvider extends ServiceProvider
         $this->app->bind(
             \Illuminate\Routing\Middleware\ThrottleRequests::class,
             \Spawn\Laravel\Http\Middleware\AtomicThrottleRequests::class,
+        );
+
+        $this->adaptExactly(
+            \Illuminate\Cache\RateLimiter::class,
+            \Illuminate\Cache\RateLimiter::class,
+            \Spawn\Laravel\Cache\AtomicRateLimiter::class,
+            static fn (\Illuminate\Cache\RateLimiter $stock) => new \Spawn\Laravel\Cache\AtomicRateLimiter($stock),
         );
     }
 

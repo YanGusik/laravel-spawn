@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- `RateLimiter::attempt()` ran the callback of every caller that arrived while the first one ran, whatever the limit: a hand-written login limit of 3 let 6 of 6 concurrent attempts through. It charges before it runs the callback, and gives the attempt back when the callback throws; `async.atomic_throttle` turns this off together with the `throttle` middleware's
 - `Notification::locale()` in one request decided the language of notifications another request was sending or sent next, or was lost to it. The locale belongs to the request that set it and to the send that uses it
 - `App::setLocale()` in a request set the language of Carbon's dates (`diffForHumans()`, `translatedFormat()`) for every overlapping and later request of the worker. Carbon's locale is per request, and one that sets none gets the locale of boot
 - With a provider that uses the log in its `register()` ahead of this package's, as sentry-laravel does to add its channels, the `Log` facade kept Laravel's own manager: one request's `Log::withContext()` tagged the lines of every later one, and `app('log')` had lost the `sentry` channel. The drivers of `Log::extend()` and the shared context move to the adapter, and the facade answers with it

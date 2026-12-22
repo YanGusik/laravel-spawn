@@ -96,7 +96,12 @@ raising it and is atomic in itself, so one call replaces the pair. The rejected 
 for its attempt, which upstream does not charge it; the decay window is not extended by that,
 and the headers are identical. Turn it off with `async.atomic_throttle => false`.
 
-Two windows are left, both narrower and neither closed. A limit declared with an
+[`AtomicRateLimiter`](src/Cache/AtomicRateLimiter.php) does the same for `RateLimiter::attempt()`,
+under the same option: it charges before it runs the callback, and gives the attempt back when
+the callback throws.
+
+What is left is not closed. `RateLimiter::tooManyAttempts()` and `hit()` called by hand are two
+calls still: `attempt()`, or a decision on what `hit()` returns, has no window. A limit declared with an
 `afterCallback` is charged after the response, so its pre-check is all there is. And
 `ThrottleRequestsWithRedis`, which an application wires up by hand, throws away the verdict
 its own atomic script returns (`ThrottleRequestsWithRedis.php:99,120`) and re-asks in a second
@@ -173,6 +178,17 @@ Number::useLocale('de');
 $price = Number::format(1234.5);  // Other request may change locale before this runs
 // ✅ Pass locale as parameter
 $price = Number::format(1234.5, locale: 'de');
+
+// ❌ Number::withLocale() / withCurrency() around I/O — sets the same static for the length of the callback
+Number::withLocale('de', fn () => Number::format($order->load('lines')->total));  // Any request may format in German meanwhile
+// ✅ Load first, then format with the locale as a parameter
+$total = $order->load('lines')->total;
+$price = Number::format($total, locale: 'de');
+
+// ❌ Carbon::setTestNow(), Carbon::withTestNow(), travelTo() while serving — the clock of the whole process
+Carbon::withTestNow($day, fn () => $report->build());  // Every request reads that date until the callback returns
+// ✅ Pass the date
+$report->build($day);
 
 // ❌ once() on a singleton with per-request data
 class AuthService  // registered as singleton
