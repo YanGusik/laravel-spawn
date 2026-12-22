@@ -154,6 +154,34 @@ class OnceAndArrayCacheIsolationTest extends AsyncTestCase
         $this->assertNull($later, 'a later request read a value left by an earlier one');
     }
 
+    /**
+     * A dot in a cache key is a character of it, not a path into another entry.
+     */
+    public function test_touch_takes_the_key_as_it_is(): void
+    {
+        $app = $this->appWithCache();
+
+        [$missing, $unchanged, $dotted, $numeric] = $this->inRequest(function () use ($app) {
+            $store = $app->make('cache')->store('array')->getStore();
+            $store->put('user', ['name' => 'Ann'], 60);
+            $store->put('user.7', 'Bob', 60);
+            $store->put('7', 'Eve', 60);
+            $before = $store->all();
+
+            return [
+                $store->touch('user.value', 120),
+                $store->all() === $before,
+                [$store->touch('user.7', 120), $store->get('user.7')],
+                [$store->touch('7', 120), $store->get('7')],
+            ];
+        });
+
+        $this->assertFalse($missing);
+        $this->assertTrue($unchanged, 'touch() of a missing key changed the store');
+        $this->assertSame([true, 'Bob'], $dotted);
+        $this->assertSame([true, 'Eve'], $numeric);
+    }
+
     public function test_array_cache_store_operations_and_locks_are_isolated(): void
     {
         $app = $this->appWithCache();

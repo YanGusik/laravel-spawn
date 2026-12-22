@@ -3,7 +3,6 @@
 namespace Spawn\Laravel\Cache;
 
 use Illuminate\Cache\ArrayStore;
-use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Spawn\Laravel\Foundation\RequestContext;
 
@@ -57,7 +56,7 @@ final class AsyncArrayStore extends ArrayStore
     {
         $state = $this->state();
         $key = $this->getPrefix().$key;
-        $item = Arr::get($state->storage, $key, null);
+        $item = $state->storage[$key] ?? null;
 
         if (is_null($item)) {
             return false;
@@ -71,8 +70,7 @@ final class AsyncArrayStore extends ArrayStore
             return false;
         }
 
-        $item['expiresAt'] = $this->calculateExpiration($seconds);
-        $state->storage = array_merge($state->storage, [$key => $item]);
+        $state->storage[$key]['expiresAt'] = $this->calculateExpiration($seconds);
 
         return true;
     }
