@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- The view, HTTP client and process factories kept the context of the last request that used them, and with it the request and the temporary files of its uploads, until another request used the same factory
 - `RateLimiter::attempt()` ran the callback of every caller that arrived while the first one ran, whatever the limit: a hand-written login limit of 3 let 6 of 6 concurrent attempts through. It charges before it runs the callback, and gives the attempt back when the callback throws; `async.atomic_throttle` turns this off together with the `throttle` middleware's
 - `Notification::locale()` in one request decided the language of notifications another request was sending or sent next, or was lost to it. The locale belongs to the request that set it and to the send that uses it
 - `App::setLocale()` in a request set the language of Carbon's dates (`diffForHumans()`, `translatedFormat()`) for every overlapping and later request of the worker. Carbon's locale is per request, and one that sets none gets the locale of boot
