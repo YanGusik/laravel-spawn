@@ -23,6 +23,7 @@ use Illuminate\Support\Defer\DeferredCallbackCollection;
 use LogicException;
 use ReflectionObject;
 use ReflectionProperty;
+use Spatie\Permission\PermissionRegistrar;
 use Spawn\Laravel\Auth\AsyncAuthManager;
 use Spawn\Laravel\Cache\AsyncArrayStore;
 use Spawn\Laravel\Config\AsyncConfig;
@@ -176,8 +177,12 @@ final class TestWorker
             $this->locale = new WrittenValue(AsyncTranslator::CTX_KEY),
             $this->fallbackLocale = new WrittenValue(AsyncTranslator::CTX_FALLBACK),
             new WrittenValue(AsyncViewFactory::CTX_KEY),
-            new WrittenValue(AsyncPermissionRegistrar::CTX_TEAM_ID),
         ];
+
+        // The adapter extends spatie's class, which only an application that installed the package has.
+        if (class_exists(PermissionRegistrar::class)) {
+            $this->values[] = new WrittenValue(AsyncPermissionRegistrar::CTX_TEAM_ID);
+        }
     }
 
     /**

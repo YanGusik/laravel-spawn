@@ -43,6 +43,20 @@ class WorkerModeSuiteTest extends TestCase
         $this->assertStringContainsString('OK (', $output);
     }
 
+    /**
+     * The packages the mode adapts are optional: an application has them only if it asked for them.
+     */
+    public function test_an_application_without_the_adapted_packages_passes_as_a_worker(): void
+    {
+        [$code, $output] = $this->runSuite(
+            'Feature',
+            arguments: '--bootstrap tests/SampleApp/without-optional-packages.php',
+        );
+
+        $this->assertSame(0, $code, $output);
+        $this->assertStringContainsString('OK (', $output);
+    }
+
     #[TestWith(['file'])]
     #[TestWith(['mysql'])]
     public function test_truncation_lets_a_spawned_coroutine_see_the_rows_of_the_test(string $database): void
