@@ -86,6 +86,17 @@ class AuthTest extends TestCase
         $this->get('/author/items')->assertContent('book,pen');
     }
 
+    public function test_a_list_the_test_empties_does_not_end_what_else_it_wrote(): void
+    {
+        app(Author::class)->prefix = 'by ';
+        app(Author::class)->titles = ['book'];
+        $this->actingAs($this->user('ann'))->get('/author')->assertContent('by ann');
+
+        app(Author::class)->titles = null;
+        $this->get('/author')->assertContent('by ann');
+        $this->get('/author')->assertContent('by ann');
+    }
+
     public function test_the_test_can_choose_the_guard_a_request_left(): void
     {
         config(['auth.guards.second' => ['driver' => 'session', 'provider' => 'users']]);

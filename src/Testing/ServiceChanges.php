@@ -106,8 +106,16 @@ final class ServiceChanges
     public function outlasting(array $before, array $after, Closure $skip): ?self
     {
         $values = $this->values;
-        // A request may write over what an earlier one added.
-        $before = array_replace($before, $this->lists);
+
+        foreach ($this->lists as $name => $list) {
+            if (is_array($before[$name] ?? null)) {
+                // Of what the request got: it may write over what an earlier one added.
+                $before[$name] = array_intersect_key($list, $before[$name]);
+            } elseif (! array_key_exists($name, $before) && array_key_exists($name, $after)) {
+                // A readonly list is not repeated, and the request loaded it itself.
+                $before[$name] = $list;
+            }
+        }
 
         foreach ($values as $name => $_) {
             if (! self::added($before, $after, $name) || ! self::added($before, $after, $name.self::ITEMS)) {

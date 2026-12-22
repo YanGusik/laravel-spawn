@@ -193,8 +193,8 @@ protected array $allowedCaptures = [\App\Services\Audited::class];
   the test after it, or stay after the request. An entry that itself holds an auth manager or a session may
   stay the first one or go missing, and so may what the test added to a list with such an entry. Once a
   request writes over what the test wrote, that is over, as in a worker; what a request only adds to a list
-  the test wrote to stays. A list the test writes to again after a response counts as the test's whole,
-  with what the request left in it.
+  the test wrote to stays. A service the test writes to after a response may count as the test's
+  whole, with what the request left in it.
 - A guard, session or request more than three objects deep in a service is not noticed.
 - An application's shared service the *test* gave the signed-in user is reported as well. A service that
   kept a user the same request signed out, or a session it took from the test, is not.

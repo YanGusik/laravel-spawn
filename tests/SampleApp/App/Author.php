@@ -9,6 +9,9 @@ class Author
 {
     public string $prefix = '';
 
+    /** @var list<string>|null */
+    public ?array $titles = null;
+
     /** @var list<string> */
     private array $items = [];
 
