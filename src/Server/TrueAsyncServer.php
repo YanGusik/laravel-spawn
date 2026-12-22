@@ -789,7 +789,7 @@ class TrueAsyncServer implements ServerInterface
 
             if (!isset($handlers[$path])) {
                 $taResponse->setTrailer('grpc-status', '12'); // UNIMPLEMENTED
-                $taResponse->setTrailer('grpc-message', "no handler registered for {$path}");
+                $taResponse->setTrailer('grpc-message', GrpcMessage::encode("no handler registered for {$path}"));
 
                 return;
             }
@@ -802,7 +802,7 @@ class TrueAsyncServer implements ServerInterface
 
                 if (!$taResponse->isEnded()) {
                     $taResponse->setTrailer('grpc-status', '13'); // INTERNAL
-                    $taResponse->setTrailer('grpc-message', $e->getMessage());
+                    $taResponse->setTrailer('grpc-message', GrpcMessage::encode(ServerError::body($e, app())));
                 }
             }
         });
