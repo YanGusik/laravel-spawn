@@ -329,6 +329,12 @@ visibly; where none is named, nothing will notice the change but a reader.
    configuration: `pushMiddleware()`, `appendMiddlewareToGroup()` and the like called during a
    request change it for every later request of the worker.
 
+19. **`DB::getPdo()->lastInsertId()` answers false outside a transaction.** The pool takes the physical
+   connection back as soon as the insert's statement is gone, and the id stays on that connection.
+   `insertGetId()` and `Model::create()` read it in time. For a raw `DB::insert()` on MySQL, MariaDB or
+   SQLite ask `DB::connection()->getLastInsertId()`, or run both calls in one `DB::transaction()`.
+   Holding the statement for a later question would hold a pooled connection for the rest of the request.
+
 ---
 
 ## 3. Container contract gaps in `tryResolveScoped()`

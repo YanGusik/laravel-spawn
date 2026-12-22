@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- On SQLite behind the database pool `insertGetId()` returned false and a created model got id 0, outside a transaction. The connection reads the id with the insert, and `DB::connection()->getLastInsertId()` answers it, as on MySQL
 - An object built with `makeWith()` parameters or a contextual binding could get those of another request when a constructor or a factory suspended: the container kept both in one stack for the worker. Each coroutine has its own
 - On Laravel 13.49.0 four of the five groups of Eloquent copies were refused, so `withoutEvents()`, `withoutTimestamps()` and the relation window crossed requests again. The five files that release moved have their copies. `EloquentOverrides::status()` names the moved file where it said the class was already loaded
 - A `#[Scoped]` class or interface no provider registers was built twice in the first request of a worker that asked for it, and the first object stayed in the container for the worker's life
