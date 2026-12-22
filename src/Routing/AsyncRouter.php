@@ -130,7 +130,7 @@ class AsyncRouter extends Router
         /* As the stock router does, so that a second dispatch in the request also replaces
          * the Route a type-hint receives: inside a request instance() keeps it there. */
         if ($this->container instanceof \Spawn\Laravel\Foundation\AsyncApplication
-            && RequestContext::current() !== \Async\root_context()) {
+            && ! RequestContext::isRoot(RequestContext::current())) {
             $this->container->instance(\Illuminate\Routing\Route::class, $route);
         }
     }

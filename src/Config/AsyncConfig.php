@@ -8,8 +8,6 @@ use Illuminate\Config\Repository;
 use Illuminate\Support\Arr;
 use Spawn\Laravel\Foundation\RequestContext;
 
-use function Async\root_context;
-
 /**
  * Coroutine-safe Config Repository.
  *
@@ -79,7 +77,7 @@ class AsyncConfig extends Repository
         $keys = is_array($key) ? $key : [$key => $value];
 
         // Root only: elsewhere a write without a request is the ordinary case.
-        if ($this->diagnostics && $ctx === root_context()) {
+        if ($this->diagnostics && RequestContext::isRoot($ctx)) {
             $this->reportRootContextWrite(array_keys($keys));
         }
 

@@ -7,7 +7,6 @@ use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Foundation\Application;
 
 use function Async\coroutine_context;
-use function Async\root_context;
 
 class AsyncApplication extends Application
 {
@@ -410,7 +409,7 @@ class AsyncApplication extends Application
             $this->dropByTest($alias);
         }
 
-        if ($this->betweenRequests || $context === root_context()) {
+        if ($this->betweenRequests || RequestContext::isRoot($context)) {
             $this->replacedInstances[$alias] = true;
 
             if ($this->betweenRequests) {
@@ -463,7 +462,7 @@ class AsyncApplication extends Application
      */
     private function replaceRequest($abstract, $instance, \Async\Context $context): mixed
     {
-        if ($context === root_context()) {
+        if (RequestContext::isRoot($context)) {
             return parent::instance($abstract, $instance);
         }
 
@@ -545,7 +544,7 @@ class AsyncApplication extends Application
 
         if ($this->asyncMode && $this->betweenRequests && $alias !== 'request') {
             $this->dropByTest($alias);
-        } elseif ($this->asyncMode && RequestContext::current() !== root_context()) {
+        } elseif ($this->asyncMode && ! RequestContext::isRoot(RequestContext::current())) {
             // The server's request is the answer for the rest of the request.
             if ($alias === 'request') {
                 return;
@@ -889,7 +888,7 @@ class AsyncApplication extends Application
         // Except at the root, where find() would reach it from every request that ever
         // follows — the sharing this whole mechanism exists to prevent. A resolve from
         // there gets its object and nobody inherits it.
-        if ($ctx !== root_context()) {
+        if (! RequestContext::isRoot($ctx)) {
             $ctx->set($ctxKey, $instance);
         }
 
@@ -1051,7 +1050,7 @@ class AsyncApplication extends Application
 
         $context = RequestContext::current();
 
-        if ($context === root_context()) {
+        if (RequestContext::isRoot($context)) {
             return null;
         }
 

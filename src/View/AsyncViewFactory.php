@@ -9,8 +9,6 @@ use Illuminate\View\Factory;
 use Illuminate\View\ViewFinderInterface;
 use Spawn\Laravel\Foundation\RequestContext;
 
-use function Async\root_context;
-
 /**
  * A view factory whose render state belongs to the request instead of the worker.
  *
@@ -332,7 +330,7 @@ class AsyncViewFactory extends Factory
             return $this->memoState;
         }
 
-        if ($context === root_context()) {
+        if (RequestContext::isRoot($context)) {
             return $this->processState;
         }
 
