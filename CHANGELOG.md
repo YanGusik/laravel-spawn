@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
-- On Laravel 13.49.0 four of the five groups of Eloquent copies were refused, so `withoutEvents()`, `withoutTimestamps()` and the relation window crossed requests again. The five files that release moved have their copies
+- On Laravel 13.49.0 four of the five groups of Eloquent copies were refused, so `withoutEvents()`, `withoutTimestamps()` and the relation window crossed requests again. The five files that release moved have their copies. `EloquentOverrides::status()` names the moved file where it said the class was already loaded
 - A `#[Scoped]` class or interface no provider registers was built twice in the first request of a worker that asked for it, and the first object stayed in the container for the worker's life
 - A queued listener and an event with `ShouldDispatchAfterCommit` ended the request with a 500: `AsyncDispatcher` was registered without the queue and transaction manager resolvers Laravel gives its own dispatcher
 - `async.diagnostics` and `async:audit` no longer read a property hook as something the service holds

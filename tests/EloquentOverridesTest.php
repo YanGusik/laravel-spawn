@@ -127,6 +127,50 @@ class EloquentOverridesTest extends AsyncTestCase
         $this->assertNull(EloquentOverrides::copyFor('Illuminate\\Database\\Eloquent\\Model', str_repeat('0', 64)));
     }
 
+    /**
+     * By the time a worker asks for the status it has used Eloquent, so a refused group always
+     * has its Laravel classes loaded; the reason it was refused for is still the moved file.
+     * A process of its own, with a Laravel of two files, stands in for the release that moved one.
+     */
+    public function test_status_names_the_moved_file_once_laravels_class_is_loaded(): void
+    {
+        $eloquent = sys_get_temp_dir().'/spawn-moved-eloquent-'.getmypid();
+        $relation = $eloquent.'/Relations/Relation.php';
+
+        mkdir($eloquent.'/Relations', recursive: true);
+        file_put_contents($eloquent.'/Builder.php', '<?php');
+        file_put_contents($relation, '<?php namespace Illuminate\Database\Eloquent\Relations; class Relation {}');
+
+        $script = <<<'PHP'
+            [, $package, $eloquent] = $argv;
+
+            require $package.'/vendor/composer/ClassLoader.php';
+            require $package.'/src/Database/Eloquent/EloquentOverrides.php';
+
+            $loader = new Composer\Autoload\ClassLoader($eloquent);
+            $loader->addClassMap(['Illuminate\Database\Eloquent\Builder' => $eloquent.'/Builder.php']);
+            $loader->register();
+
+            require $eloquent.'/Relations/Relation.php';
+
+            echo Spawn\Laravel\Database\Eloquent\EloquentOverrides::status();
+            PHP;
+
+        try {
+            exec(implode(' ', array_map(escapeshellarg(...), [PHP_BINARY, '-r', $script, '--', dirname(__DIR__), $eloquent])).' 2>&1', $output);
+        } finally {
+            unlink($relation);
+            unlink($eloquent.'/Builder.php');
+            rmdir($eloquent.'/Relations');
+            rmdir($eloquent);
+        }
+
+        $this->assertStringContainsString(
+            "relation constraints: Laravel's own Illuminate\\Database\\Eloquent\\Relations\\Relation has changed since the last copy was taken from it;",
+            implode("\n", $output),
+        );
+    }
+
     public function test_sibling_coroutine_keeps_its_where_clause(): void
     {
         $results = $this->insideAForeignWindow([

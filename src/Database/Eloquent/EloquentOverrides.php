@@ -294,14 +294,16 @@ final class EloquentOverrides
         $chosen = [];
 
         foreach ($copies as $class => [$relative, $variants]) {
-            if (class_exists($class, false) || trait_exists($class, false)) {
-                return "$class was already loaded before the copies could be registered";
-            }
-
+            // Before the loaded check: a refused group leaves Laravel's class to be loaded, and
+            // status(), asked later, has to name the refusal rather than its consequence.
             [$copy, $reason] = self::fittingCopy($class, $relative, $variants);
 
             if ($copy === null) {
                 return $reason;
+            }
+
+            if (class_exists($class, false) || trait_exists($class, false)) {
+                return "$class was already loaded before the copies could be registered";
             }
 
             $chosen[$class] = $copy;
