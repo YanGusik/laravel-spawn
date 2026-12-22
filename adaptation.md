@@ -166,7 +166,7 @@
 |---|---|---|
 | `Relation` | `$constraints` | `noConstraints()` переключает флаг, но callback внутри — чистый CPU (построение query, нет I/O). В cooperative multitasking нет yield point → другая корутина не может вклиниться |
 | `Relation` | `$selfJoinCount` | Монотонный counter для уникальных алиасов — race не вызывает дубликатов |
-| `BladeCompiler` | `$componentHashStack` | Используется только при **компиляции** шаблонов, не рендере. Шаблоны кэшируются после первого запроса |
+| `BladeCompiler` | `$componentHashStack` | Компиляция приостанавливается на чтении и записи файлов, поэтому `AsyncBladeCompiler` держит этот стек и остальное состояние компиляции в контексте корутины |
 | `ManagesLayouts` | `$parentPlaceholder` | Детерминированный кэш (hash от имени секции) — одинаковый результат для всех |
 | `View\Component` | `$factory` | `Container::getInstance()->make('view')` — `AsyncViewFactory` уже корутинно-безопасна |
 

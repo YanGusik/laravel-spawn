@@ -23,6 +23,7 @@ In async mode, multiple HTTP requests execute concurrently inside a single PHP w
 | **Session** | `ScopedService::SESSION` + `ScopedService::SESSION_STORE` + `ScopedServiceProxy` | Session data, including the store the session guard authenticates from |
 | **Cookie** | `ScopedService::COOKIE` | Queued cookies |
 | **View / Blade** | [`AsyncViewFactory`](src/View/AsyncViewFactory.php) — one factory, per-request render state | `View::share()` data and the whole render state: `@section`, `@push`, components, slots, fragments, loops, `@once` |
+| **Blade compiler** | [`AsyncBladeCompiler`](src/View/AsyncBladeCompiler.php) — one compiler, per-coroutine compile state | The template being compiled, its raw blocks, footers and open components, and the echo format. Directives, component aliases and precompilers stay worker-wide |
 | **Routing** | [`AsyncRouter`](src/Routing/AsyncRouter.php) | Current route and request; `respondWithRoute()` runs a copy of the named route for the request being served |
 | **Database** | [`CoroutineTransactions`](src/Database/CoroutineTransactions.php) | Transaction depth counter |
 | **Translation** | [`AsyncTranslator`](src/Translation/AsyncTranslator.php) | Active locale and fallback (shared `$loaded` cache); the switch that turns `handleMissingKeysUsing()` off inside `has()` and the callback, per coroutine |

@@ -34,6 +34,7 @@ class AsyncServiceProvider extends ServiceProvider
         $this->registerMcpAdapter();
         $this->registerSentryAdapter();
         $this->registerViewAdapter();
+        $this->registerBladeCompilerAdapter();
         $this->registerViteAdapter();
         $this->registerLogContextAdapter();
         $this->registerLogAdapter();
@@ -212,6 +213,9 @@ class AsyncServiceProvider extends ServiceProvider
         if ($this->app->resolved($abstract)) {
             error_log("[async] {$abstract} was resolved before the package's adapter was registered: "
                 ."what already holds it keeps the shared {$stock}");
+
+            // A facade that resolved it would go on answering with the replaced object.
+            \Spawn\Laravel\Foundation\FacadeCache::forget($abstract);
         }
 
         $this->app->extend($abstract, static function (object $service, $app) use ($abstract, $stock, $adapter, $adapt) {
@@ -678,6 +682,16 @@ class AsyncServiceProvider extends ServiceProvider
 
                 return $factory;
             },
+        );
+    }
+
+    private function registerBladeCompilerAdapter(): void
+    {
+        $this->adaptExactly(
+            'blade.compiler',
+            \Illuminate\View\Compilers\BladeCompiler::class,
+            \Spawn\Laravel\View\AsyncBladeCompiler::class,
+            static fn (\Illuminate\View\Compilers\BladeCompiler $stock) => new \Spawn\Laravel\View\AsyncBladeCompiler($stock),
         );
     }
 

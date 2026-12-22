@@ -145,6 +145,11 @@ final class WorkerBootstrap
             $view->bootCompleted();
         }
 
+        if ($app->bound('blade.compiler')
+            && ($blade = $app->make('blade.compiler')) instanceof \Spawn\Laravel\View\AsyncBladeCompiler) {
+            $blade->bootCompleted();
+        }
+
         if ($app->bound(\Spatie\Permission\PermissionRegistrar::class)) {
             $registrar = $app->make(\Spatie\Permission\PermissionRegistrar::class);
 

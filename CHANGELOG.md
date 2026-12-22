@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- Two Blade templates compiled at once could be written into each other's compiled file, and the wrong page stayed until the compiled views were cleared: the worker has one compiler, and it keeps the path, raw blocks, footers and echo format of the template it works on while it reads and writes files. That state is per coroutine, including the echo format a markdown mail holds for its whole render. `Blade::setEchoFormat()`, `withDoubleEncoding()` and `withoutDoubleEncoding()` called in a request hold in the coroutine that called them; at boot they set the worker's
 - A `#[Scoped]` class or interface no provider registers was built twice in the first request of a worker that asked for it, and the first object stayed in the container for the worker's life
 - A queued listener and an event with `ShouldDispatchAfterCommit` ended the request with a 500: `AsyncDispatcher` was registered without the queue and transaction manager resolvers Laravel gives its own dispatcher
 - `async.diagnostics` and `async:audit` no longer read a property hook as something the service holds
