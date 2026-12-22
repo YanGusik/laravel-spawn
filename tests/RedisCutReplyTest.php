@@ -6,6 +6,7 @@ use Async\AsyncCancellation;
 use Closure;
 use Illuminate\Container\Container;
 use Illuminate\Redis\RedisManager;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Redis;
 use RedisException;
 use Spawn\Laravel\Redis\AsyncPhpRedisConnection;
@@ -123,5 +124,57 @@ class RedisCutReplyTest extends AsyncTestCase
         if (class_exists(\TrueAsync\HttpException::class)) {
             $this->assertFalse($lost(new \TrueAsync\HttpException('Client closed the request', 499)));
         }
+    }
+
+    /**
+     * @return array<string, array{Closure, bool}>
+     */
+    public static function commandsReadInParts(): array
+    {
+        $eval = static fn ($connection) => $connection->eval('return ARGV[1]', 0, 'secret');
+        $raw = static fn ($connection) => $connection->executeRaw(['GET', 'spawn_cut:mine']);
+        $scan = static fn ($connection) => $connection->scan(null, ['match' => 'spawn_cut:*']);
+
+        return [
+            'eval, cancelled' => [$eval, true],
+            'eval, timed out' => [$eval, false],
+            'raw command, cancelled' => [$raw, true],
+            'raw command, timed out' => [$raw, false],
+            'scan, cancelled' => [$scan, true],
+            'scan, timed out' => [$scan, false],
+        ];
+    }
+
+    #[DataProvider('commandsReadInParts')]
+    public function test_the_reply_of_an_interrupted_command_reaches_no_other_request(Closure $command, bool $cancel): void
+    {
+        $connection = $this->connection($cancel ? [] : ['read_timeout' => 0.1]);
+
+        $ended = $this->inRequest(fn () => $this->interrupt($connection, $command, $cancel));
+        $this->assertInstanceOf(Throwable::class, $ended);
+
+        $read = static fn () => $connection->get('spawn_cut:other');
+
+        $this->assertSame(['other', 'other', 'other'], [$this->inRequest($read), $this->inRequest($read), $this->inRequest($read)]);
+    }
+
+    /** One request's timeout is no reason for the others to lose the reply they wait for. */
+    public function test_a_sibling_waiting_for_its_reply_gets_it(): void
+    {
+        $connection = $this->connection(['read_timeout' => 1.0]);
+
+        $results = $this->runParallel([
+            'cancelled' => fn () => $this->interrupt(
+                $connection, static fn ($connection) => $connection->eval('return ARGV[1]', 0, 'secret'), cancel: true
+            ),
+            'sibling' => static function () use ($connection) {
+                delay(50);
+
+                return $connection->get('spawn_cut:other');
+            },
+        ]);
+
+        $this->assertInstanceOf(Throwable::class, $results['cancelled']);
+        $this->assertSame('other', $results['sibling']);
     }
 }

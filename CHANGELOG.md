@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- After an `EVAL`, a raw command or a `SCAN` was cancelled or timed out, the next request to take its pooled Redis link could read that reply as its own. With a phpredis that keeps such a link (the fork up to 0.8.4) the connection's client is replaced
 - A request cancelled while it waited for Redis, by a client that hung up for one, ran the command again and went on: phpredis wraps the cancellation in the error of a lost connection, which Laravel retries. It is no longer taken for one
 - A request that switched a connection to a tenant's database with `config()` and `DB::purge()` switched it for every request of the worker, and concurrent tenants read and wrote each other's database. Such a request now has a connection of its own, closed when it ends, and `DB::purge()` inside a request no longer closes the connection others use
 - On SQLite behind the database pool `insertGetId()` returned false and a created model got id 0, outside a transaction. The connection reads the id with the insert, and `DB::connection()->getLastInsertId()` answers it, as on MySQL

@@ -5,6 +5,7 @@ namespace Spawn\Laravel\Redis;
 use Closure;
 use Illuminate\Redis\Connections\PhpRedisConnection;
 use Redis;
+use RedisException;
 use Throwable;
 
 use function Async\coroutine_context;
@@ -136,8 +137,10 @@ class AsyncPhpRedisConnection extends PhpRedisConnection
         $lost = ! self::isCancellation($e) && parent::causedByLostConnection($e);
 
         // READONLY comes over a live link to a primary turned replica: the pool would hand the
-        // same link back, so only a new client, resolving the host again, gets past it.
-        $this->lastErrorLostConnection = $lost && ! str_contains($e->getMessage(), 'READONLY');
+        // same link back, so only a new client, resolving the host again, gets past it. So does
+        // one whose reply was cut short, in a phpredis that keeps the link.
+        $this->lastErrorLostConnection = $lost && ! str_contains($e->getMessage(), 'READONLY')
+            && ! self::leftReplyUnread($e);
 
         return $lost;
     }
@@ -155,12 +158,75 @@ class AsyncPhpRedisConnection extends PhpRedisConnection
     }
 
     /**
+     * Whether the link went back to the pool with a reply still to come, which the next request to
+     * take it would read as the answer to its own command. The fork does so up to 0.8.4 when EVAL, a
+     * raw command or a SCAN is cancelled or times out; every other read closes the link.
+     */
+    private static function leftReplyUnread(Throwable $e): bool
+    {
+        return str_contains($e->getMessage(), 'socket error on read socket')
+            && (! defined('Redis::TRUEASYNC_VERSION') || version_compare(\Redis::TRUEASYNC_VERSION, '0.8.4', '<='));
+    }
+
+    /**
+     * Laravel's, and a new client when a cancelled command left its reply unread: Laravel rebuilds
+     * one for a lost connection, which a cancellation is not.
+     */
+    public function command($method, array $parameters = [])
+    {
+        try {
+            return parent::command($method, $parameters);
+        } catch (RedisException $e) {
+            if (self::isCancellation($e) && self::leftReplyUnread($e)) {
+                $this->rebuildClient();
+            }
+
+            throw $e;
+        }
+    }
+
+    public function scan($cursor, $options = [])
+    {
+        return $this->scanning(fn () => parent::scan($cursor, $options));
+    }
+
+    public function sscan($key, $cursor, $options = [])
+    {
+        return $this->scanning(fn () => parent::sscan($key, $cursor, $options));
+    }
+
+    public function hscan($key, $cursor, $options = [])
+    {
+        return $this->scanning(fn () => parent::hscan($key, $cursor, $options));
+    }
+
+    public function zscan($key, $cursor, $options = [])
+    {
+        return $this->scanning(fn () => parent::zscan($key, $cursor, $options));
+    }
+
+    /** Laravel sends the scans past command(), and handles no error of theirs. */
+    private function scanning(Closure $scan): mixed
+    {
+        try {
+            return $scan();
+        } catch (RedisException $e) {
+            if (self::leftReplyUnread($e)) {
+                $this->lastErrorLostConnection = false;
+                $this->rebuildClient();
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
      * A lost connection is the pool's to heal: the link that died was this coroutine's alone,
      * and the pool replaces it on the coroutine's next command — Laravel's retry, for the
      * commands it retries. A new client would build a new pool for the whole worker, and every
      * coroutine that met the same outage would build one more. Other errors that make Laravel
-     * rebuild — READONLY after a failover, a pipelined transaction that left replies unread
-     * — and a pool too old to replace a dead link rebuild as before. Inside a window that
+     * rebuild — READONLY after a failover, a command or a pipelined transaction that left replies
+     * unread — and a pool too old to replace a dead link rebuild as before. Inside a window that
      * rebuild is the raw client's: that one is replaced, and the configured client, which
      * every other coroutine is using, is left as it is.
      */
