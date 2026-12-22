@@ -400,6 +400,13 @@ class AsyncServiceProvider extends ServiceProvider
             'sqlsrv',
             fn($pdo, $db, $prefix, $config) => new \Spawn\Laravel\Database\AsyncSqlServerConnection($pdo, $db, $prefix, $config),
         );
+
+        // A manager of the application's own stays.
+        if ($this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            $this->app->extend('db', fn ($db, $app) => $db::class === \Illuminate\Database\DatabaseManager::class
+                ? new \Spawn\Laravel\Database\AsyncDatabaseManager($app, $app['db.factory'])
+                : $db);
+        }
     }
 
     /**

@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- A request that switched a connection to a tenant's database with `config()` and `DB::purge()` switched it for every request of the worker, and concurrent tenants read and wrote each other's database. Such a request now has a connection of its own, closed when it ends, and `DB::purge()` inside a request no longer closes the connection others use
 - On SQLite behind the database pool `insertGetId()` returned false and a created model got id 0, outside a transaction. The connection reads the id with the insert, and `DB::connection()->getLastInsertId()` answers it, as on MySQL
 - An object built with `makeWith()` parameters or a contextual binding could get those of another request when a constructor or a factory suspended: the container kept both in one stack for the worker. Each coroutine has its own
 - On Laravel 13.49.0 four of the five groups of Eloquent copies were refused, so `withoutEvents()`, `withoutTimestamps()` and the relation window crossed requests again. The five files that release moved have their copies. `EloquentOverrides::status()` names the moved file where it said the class was already loaded

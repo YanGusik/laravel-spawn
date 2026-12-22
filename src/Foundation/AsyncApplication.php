@@ -199,6 +199,21 @@ class AsyncApplication extends Application
     }
 
     /**
+     * The context of the request being served, or null outside one: in the worker's own code, in a test between its
+     * requests, and before async mode.
+     */
+    public function servedRequest(): ?\Async\Context
+    {
+        if (! $this->asyncMode || $this->betweenRequests) {
+            return null;
+        }
+
+        $context = RequestContext::current();
+
+        return $context === root_context() ? null : $context;
+    }
+
+    /**
      * While serving HTTP the worker is a web app, not a console command — even
      * though it was launched from the CLI. Once async serving is active, let the
      * framework and packages (Debugbar, etc.) detect web context. runningInConsole()

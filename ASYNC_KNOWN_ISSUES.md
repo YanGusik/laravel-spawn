@@ -335,6 +335,14 @@ visibly; where none is named, nothing will notice the change but a reader.
    SQLite ask `DB::connection()->getLastInsertId()`, or run both calls in one `DB::transaction()`.
    Holding the statement for a later question would hold a pooled connection for the rest of the request.
 
+20. **A switch to a tenant's database costs that request a connection of its own.** `config()` on a
+   connection's settings and `DB::purge()` inside a request give the request a connection made from them
+   (`AsyncDatabaseManager`), opened on first use and closed at its end, as under php-fpm; it does not come from
+   the worker's pool. With few tenants a connection name per tenant in `config/database.php` keeps a pool for
+   each. A service the worker shares and a request builds first, such as the `database` cache store, takes the
+   connection it finds into a property: built after the switch, it stays on that tenant's database, so give it
+   a connection name of its own. `DB::build()` and `DB::connectUsing()` still register worker-wide, by name.
+
 ---
 
 ## 3. Container contract gaps in `tryResolveScoped()`
