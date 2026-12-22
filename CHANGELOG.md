@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- A request cancelled while it waited for Redis, by a client that hung up for one, ran the command again and went on: phpredis wraps the cancellation in the error of a lost connection, which Laravel retries. It is no longer taken for one
 - A request that switched a connection to a tenant's database with `config()` and `DB::purge()` switched it for every request of the worker, and concurrent tenants read and wrote each other's database. Such a request now has a connection of its own, closed when it ends, and `DB::purge()` inside a request no longer closes the connection others use
 - On SQLite behind the database pool `insertGetId()` returned false and a created model got id 0, outside a transaction. The connection reads the id with the insert, and `DB::connection()->getLastInsertId()` answers it, as on MySQL
 - An object built with `makeWith()` parameters or a contextual binding could get those of another request when a constructor or a factory suspended: the container kept both in one stack for the worker. Each coroutine has its own

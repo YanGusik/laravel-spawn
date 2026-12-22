@@ -131,7 +131,9 @@ class AsyncPhpRedisConnection extends PhpRedisConnection
 
     protected function causedByLostConnection(Throwable $e)
     {
-        $lost = parent::causedByLostConnection($e);
+        // phpredis wraps the cancellation of a coroutine that is reading a reply. A retry would run
+        // the command again for a request that has been called off, and lose the cancellation.
+        $lost = ! self::isCancellation($e) && parent::causedByLostConnection($e);
 
         // READONLY comes over a live link to a primary turned replica: the pool would hand the
         // same link back, so only a new client, resolving the host again, gets past it.
@@ -140,13 +142,25 @@ class AsyncPhpRedisConnection extends PhpRedisConnection
         return $lost;
     }
 
+    /** Whether the coroutine was cancelled, by the server for a client that hung up or by anyone else. */
+    private static function isCancellation(Throwable $e): bool
+    {
+        for ($cause = $e; $cause !== null; $cause = $cause->getPrevious()) {
+            if ($cause instanceof \Cancellation) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * A lost connection is the pool's to heal: the link that died was this coroutine's alone,
      * and the pool replaces it on the coroutine's next command — Laravel's retry, for the
      * commands it retries. A new client would build a new pool for the whole worker, and every
      * coroutine that met the same outage would build one more. Other errors that make Laravel
-     * rebuild — READONLY after a failover, a pipelined transaction that left replies unread —
-     * and a pool too old to replace a dead link rebuild as before. Inside a window that
+     * rebuild — READONLY after a failover, a pipelined transaction that left replies unread
+     * — and a pool too old to replace a dead link rebuild as before. Inside a window that
      * rebuild is the raw client's: that one is replaced, and the configured client, which
      * every other coroutine is using, is left as it is.
      */
