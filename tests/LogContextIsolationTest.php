@@ -2,9 +2,17 @@
 
 namespace Spawn\Laravel\Tests;
 
+use Illuminate\Config\Repository;
+use Illuminate\Events\EventServiceProvider;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Log\LogServiceProvider;
+use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\Facades\Log;
 use Monolog\Handler\TestHandler;
+use Monolog\Logger as Monolog;
+use Spawn\Laravel\AsyncServiceProvider;
 use Spawn\Laravel\Foundation\AsyncApplication;
+use Spawn\Laravel\Log\AsyncLogger;
 
 use function Async\await;
 use function Async\spawn;
@@ -130,6 +138,87 @@ class LogContextIsolationTest extends AsyncTestCase
         ]);
 
         $this->assertSame($channels['a'], $channels['b']);
+    }
+
+    /**
+     * sentry-laravel adds its log channels in register(), ahead of this package's provider, and
+     * the Log facade keeps the manager it resolved for that.
+     */
+    public function test_the_facade_of_a_log_used_before_this_package_writes_through_the_adapter(): void
+    {
+        $app = $this->workerWithAnEarlyLog(static function (): void {
+            Log::extend('early', fn ($app, array $config) => new Monolog('early', [$app->make(TestHandler::class)]));
+            Log::shareContext(['deployment' => '42']);
+        });
+
+        $this->inRequest(function () {
+            Log::withContext(['request_id' => 'A']);
+            Log::info('a');
+        });
+        $this->inRequest(fn () => Log::info('b'));
+
+        $records = $app->make(TestHandler::class)->getRecords();
+
+        $this->assertSame(['a', 'b'], array_column(array_map(fn ($record) => $record->toArray(), $records), 'message'));
+        $this->assertSame(['deployment' => '42', 'request_id' => 'A'], $records[0]->context);
+        $this->assertSame(['deployment' => '42'], $records[1]->context);
+        $this->assertSame($app->make('log'), Log::getFacadeRoot());
+    }
+
+    public function test_the_sentry_channel_is_there_when_sentry_registers_first(): void
+    {
+        if (! class_exists(\Sentry\Laravel\ServiceProvider::class)) {
+            $this->markTestSkipped('sentry/sentry-laravel is not installed');
+        }
+
+        $app = $this->workerWithAnEarlyLog(null, [\Sentry\Laravel\ServiceProvider::class]);
+
+        $logger = $this->inRequest(fn () => Log::channel('sentry'));
+
+        $this->assertInstanceOf(AsyncLogger::class, $logger);
+        $this->assertInstanceOf(\Sentry\Laravel\SentryHandler::class, $logger->getLogger()->getHandlers()[0]);
+    }
+
+    /**
+     * A worker in which other providers register, and use the log, before this package's.
+     *
+     * @param  list<class-string>  $providers
+     */
+    private function workerWithAnEarlyLog(?callable $register, array $providers = []): AsyncApplication
+    {
+        $app = new AsyncApplication(sys_get_temp_dir());
+
+        $app->instance('files', new Filesystem());
+        $app->instance('env', 'testing');
+        $app->singleton(TestHandler::class);
+        $app->instance('config', new Repository([
+            'async'   => ['scoped_services' => [], 'db_pool' => ['enabled' => false]],
+            'logging' => ['default' => 'early', 'channels' => [
+                'early'     => ['driver' => 'early'],
+                'emergency' => ['path' => 'php://memory'],
+            ]],
+            'sentry'  => ['dsn' => null, 'tracing' => []],
+        ]));
+
+        Facade::setFacadeApplication($app);
+        Facade::clearResolvedInstances();
+
+        $app->register(EventServiceProvider::class);
+        $app->register(LogServiceProvider::class);
+
+        foreach ($providers as $provider) {
+            $app->register($provider);
+        }
+
+        if ($register !== null) {
+            $register();
+        }
+
+        $app->register(AsyncServiceProvider::class);
+        $app->boot();
+        $app->enableAsyncMode();
+
+        return $app;
     }
 
     /**

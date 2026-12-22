@@ -145,6 +145,11 @@ final class WorkerBootstrap
             $view->bootCompleted();
         }
 
+        if ($app->bound('blade.compiler')
+            && ($blade = $app->make('blade.compiler')) instanceof \Spawn\Laravel\View\AsyncBladeCompiler) {
+            $blade->bootCompleted();
+        }
+
         if ($app->bound(\Spatie\Permission\PermissionRegistrar::class)) {
             $registrar = $app->make(\Spatie\Permission\PermissionRegistrar::class);
 
@@ -165,6 +170,8 @@ final class WorkerBootstrap
             && ($translator = $app->make('translator')) instanceof \Spawn\Laravel\Translation\AsyncTranslator) {
             $translator->bootCompleted();
         }
+
+        \Spawn\Laravel\Translation\AsyncCarbonTranslator::install();
 
         if ($app->bound('config') && ($config = $app->make('config')) instanceof \Spawn\Laravel\Config\AsyncConfig) {
             $config->bootCompleted();

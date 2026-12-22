@@ -34,11 +34,13 @@ class AsyncServiceProvider extends ServiceProvider
         $this->registerMcpAdapter();
         $this->registerSentryAdapter();
         $this->registerViewAdapter();
+        $this->registerBladeCompilerAdapter();
         $this->registerViteAdapter();
         $this->registerLogContextAdapter();
         $this->registerLogAdapter();
         $this->registerHttpClientAdapter();
         $this->registerProcessAdapter();
+        $this->registerNotificationAdapter();
         $this->registerThrottleAdapter();
         $this->registerTrustedProxiesAdapter();
         $this->registerTelescopeAdapter();
@@ -213,6 +215,9 @@ class AsyncServiceProvider extends ServiceProvider
         if ($this->app->resolved($abstract)) {
             error_log("[async] {$abstract} was resolved before the package's adapter was registered: "
                 ."what already holds it keeps the shared {$stock}");
+
+            // A facade that resolved it would go on answering with the replaced object.
+            \Spawn\Laravel\Foundation\FacadeCache::forget($abstract);
         }
 
         $this->app->extend($abstract, static function (object $service, $app) use ($abstract, $stock, $adapter, $adapt) {
@@ -663,9 +668,18 @@ class AsyncServiceProvider extends ServiceProvider
             \Illuminate\View\Factory::class,
             \Spawn\Laravel\View\AsyncViewFactory::class,
             static function (\Illuminate\View\Factory $stock, $app): \Spawn\Laravel\View\AsyncViewFactory {
+                $finder = $stock->getFinder();
+
+                if ($finder::class === \Illuminate\View\FileViewFinder::class) {
+                    $finder = new \Spawn\Laravel\View\AsyncViewFinder($finder);
+                } else {
+                    error_log('[async] the view finder is '.$finder::class.', not '.\Illuminate\View\FileViewFinder::class
+                        .': it is left as it is, and a namespace one request replaces is replaced for all of them');
+                }
+
                 $factory = new \Spawn\Laravel\View\AsyncViewFactory(
                     $stock->getEngineResolver(),
-                    $stock->getFinder(),
+                    $finder,
                     $stock->getDispatcher(),
                 );
 
@@ -685,6 +699,16 @@ class AsyncServiceProvider extends ServiceProvider
 
                 return $factory;
             },
+        );
+    }
+
+    private function registerBladeCompilerAdapter(): void
+    {
+        $this->adaptExactly(
+            'blade.compiler',
+            \Illuminate\View\Compilers\BladeCompiler::class,
+            \Spawn\Laravel\View\AsyncBladeCompiler::class,
+            static fn (\Illuminate\View\Compilers\BladeCompiler $stock) => new \Spawn\Laravel\View\AsyncBladeCompiler($stock),
         );
     }
 
@@ -710,6 +734,10 @@ class AsyncServiceProvider extends ServiceProvider
      * LogServiceProvider is registered from Application::__construct and is not deferred, so
      * a plain singleton() here replaces its binding for good — no extend() dance of the kind
      * the translator needs. What the replacement changes is in {@see AsyncLogManager}.
+     *
+     * A provider registered earlier may have used the log already, as sentry-laravel does to add
+     * its channels. Those drivers move to the replacement, and the facade lets go of the manager
+     * it resolved, which would otherwise answer it for the life of the worker.
      */
     private function registerLogAdapter(): void
     {
@@ -717,7 +745,14 @@ class AsyncServiceProvider extends ServiceProvider
             return;
         }
 
+        $resolved = $this->app->resolved('log') ? $this->app->make('log') : null;
+
         $this->app->singleton('log', fn ($app) => new \Spawn\Laravel\Log\AsyncLogManager($app));
+
+        if ($resolved instanceof \Illuminate\Log\LogManager) {
+            $this->app->make('log')->adopt($resolved);
+            \Spawn\Laravel\Foundation\FacadeCache::forget('log');
+        }
     }
 
     /**
@@ -762,12 +797,28 @@ class AsyncServiceProvider extends ServiceProvider
         );
     }
 
+    private function registerNotificationAdapter(): void
+    {
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            return;
+        }
+
+        $this->adaptExactly(
+            \Illuminate\Notifications\ChannelManager::class,
+            \Illuminate\Notifications\ChannelManager::class,
+            \Spawn\Laravel\Notifications\AsyncChannelManager::class,
+            static fn (\Illuminate\Notifications\ChannelManager $stock, $app) =>
+                (new \Spawn\Laravel\Notifications\AsyncChannelManager($app))->adopt($stock),
+        );
+    }
+
     /**
      * Answer the `throttle` middleware with the one that charges before it decides.
      *
      * The alias resolves the framework class through the container, so a binding here
      * reaches every route that names `throttle`, and an application that binds its own
-     * throttle keeps it — the container answers the last binding.
+     * throttle keeps it — the container answers the last binding. `RateLimiter::attempt()` is the
+     * same decision made by hand, and goes with it.
      */
     private function registerThrottleAdapter(): void
     {
@@ -782,6 +833,13 @@ class AsyncServiceProvider extends ServiceProvider
         $this->app->bind(
             \Illuminate\Routing\Middleware\ThrottleRequests::class,
             \Spawn\Laravel\Http\Middleware\AtomicThrottleRequests::class,
+        );
+
+        $this->adaptExactly(
+            \Illuminate\Cache\RateLimiter::class,
+            \Illuminate\Cache\RateLimiter::class,
+            \Spawn\Laravel\Cache\AtomicRateLimiter::class,
+            static fn (\Illuminate\Cache\RateLimiter $stock) => new \Spawn\Laravel\Cache\AtomicRateLimiter($stock),
         );
     }
 

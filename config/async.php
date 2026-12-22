@@ -58,8 +58,9 @@ return [
     | against `throttle:5,1` is admitted in full rather than five at a time.
     | With this on, the middleware charges first and decides on what `hit()`
     | returns, which leaves no window; the rejected request pays for its
-    | attempt, and nothing else about the response changes. Turn it off to run
-    | Laravel's own middleware.
+    | attempt, and nothing else about the response changes. The same goes for
+    | `RateLimiter::attempt()`, which charges before it runs the callback.
+    | Turn it off to run Laravel's own middleware and limiter.
     |
     */
 

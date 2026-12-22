@@ -53,16 +53,19 @@ class AsyncHttpFactory extends Factory
     public const CTX_KEY = 'http-client.state';
 
     /**
-     * The context the last state came from, held so that its object handle cannot be handed
-     * to another context, and the state that belongs to it.
+     * The last state asked for, under the context it came from. Weak, because a context holds the request and its
+     * uploaded files, which an idle worker would keep, and keyed by the object, because PHP gives the handle of a
+     * freed context to the next one. The last alone, because the test worker replaces the state of the others.
+     *
+     * @var WeakMap<Context, HttpClientState>
      */
-    private ?Context $memoContext = null;
-
-    private ?HttpClientState $memoState = null;
+    private WeakMap $memo;
 
     public function __construct(?Dispatcher $dispatcher = null)
     {
         parent::__construct($dispatcher);
+
+        $this->memo = new WeakMap();
 
         foreach (self::REQUEST_STATE as $property) {
             unset($this->$property);
@@ -99,8 +102,10 @@ class AsyncHttpFactory extends Factory
     {
         $context = RequestContext::current();
 
-        if ($this->memoContext === $context && $this->memoState !== null) {
-            return $this->memoState;
+        $known = $this->memo[$context] ?? null;
+
+        if ($known !== null) {
+            return $known;
         }
 
         // Outside a request a nested scope inherits the fakes the scopes above it installed.
@@ -117,11 +122,8 @@ class AsyncHttpFactory extends Factory
             $states[$this] = new HttpClientState();
         }
 
-        $state = $states[$this];
+        $this->memo = new WeakMap();
 
-        $this->memoContext = $context;
-        $this->memoState = $state;
-
-        return $state;
+        return $this->memo[$context] = $states[$this];
     }
 }

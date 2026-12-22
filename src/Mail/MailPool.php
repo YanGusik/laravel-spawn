@@ -73,9 +73,34 @@ final class MailPool
             return new PooledTransport($connection, (string) $connection(), $max, $acquireTimeoutMs);
         });
 
-        // A mailer resolved during bootstrap (by a provider setting alwaysTo(), say) still
-        // holds a transport of its own, and nothing rebuilds it later.
-        $manager->forgetMailers();
+        self::rebuildTransports($manager);
+    }
+
+    /**
+     * Give the mailers bootstrap has already resolved a transport built through the pool.
+     *
+     * The mailers themselves stay: `Mail::alwaysTo()`, `alwaysFrom()`, `alwaysReplyTo()` and
+     * `alwaysReturnPath()` in a provider are written on the mailer, and a worker that dropped it
+     * would send the mail of a staging environment to the real recipients. A transport that is
+     * not the one the configuration describes was put there by the application, and stays too.
+     */
+    private static function rebuildTransports(MailManager $manager): void
+    {
+        \Closure::bind(function (): void {
+            foreach ($this->mailers as $name => $mailer) {
+                try {
+                    $transport = $this->createSymfonyTransport(['name' => $name, ...$this->getConfig($name)]);
+                } catch (\Throwable $e) {
+                    fwrite(STDERR, "[async] mailer [$name] keeps the connection bootstrap gave it, unpooled: {$e->getMessage()}\n");
+
+                    continue;
+                }
+
+                if ((string) $transport === (string) $mailer->getSymfonyTransport()) {
+                    $mailer->setSymfonyTransport($transport);
+                }
+            }
+        }, $manager, $manager::class)();
     }
 
     /**

@@ -287,9 +287,9 @@ visibly; where none is named, nothing will notice the change but a reader.
    `MailPool` leaves that creator in place and prints no warning.
    The `sendmail` driver keeps its own single connection whatever the pool does: in `-bs` mode
    `SendmailTransport` drives an `SmtpTransport` of its own over a pipe
-   (`SendmailTransport.php:64-68`), and `createSendmailTransport()` builds it. And a `Mailer` a
-   provider captured in a property during boot keeps the transport it was built with, since
-   `forgetMailers()` reaches the manager's own memo and nothing else.
+   (`SendmailTransport.php:64-68`), and `createSendmailTransport()` builds it. And a mailer a
+   provider made with `Mail::build()` keeps the transport it was built with, since the manager
+   has no record of it; so does one a provider gave a transport with `setSymfonyTransport()`.
 
 16. **What a pooled mailer changes besides the number of connections.** `max` counts
    connections per SMTP mailer rather than per worker, because `failover` and `roundrobin`

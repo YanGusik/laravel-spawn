@@ -29,6 +29,17 @@ class StateTest extends TestCase
         $this->getJson('/settings')->assertJson(['name' => 'Under test', 'locale' => 'de']);
     }
 
+    public function test_the_language_of_dates_follows_the_locale_the_test_set(): void
+    {
+        app()->setLocale('de');
+        $this->get('/month')->assertSee('März');
+        $this->get('/settings/change');
+
+        app()->setLocale('fr');
+        $this->get('/month')->assertSee('mars');
+        $this->get('/month')->assertSee('mars');
+    }
+
     public function test_configuration_written_between_requests_reaches_the_next_one(): void
     {
         $this->get('/settings/change')->assertSee('left by a request');

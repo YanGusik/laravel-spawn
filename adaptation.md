@@ -59,7 +59,6 @@
 | **Validation** | `Validator` создаётся заново для каждой валидации, `Factory::$extensions` — read-only |
 | **Filesystem / Storage** | `FilesystemManager` кэширует disk-и, но они stateless |
 | **HTTP Client** | `PendingRequest` создаётся заново каждый раз |
-| **Notifications** | Использует Queue/Mail под капотом (безопасны) |
 | ~~**Config**~~ | ~~Загружается при старте, immutable в runtime~~ → **Адаптирован**: `AsyncConfig` — per-coroutine overlay для `set()`, base items shared read-only |
 | **Encryption** | Stateless операции с ключом приложения |
 | **Hashing** | Stateless алгоритмы |
@@ -156,6 +155,7 @@
 |---|---|---|
 | `Number::useLocale('de')` per-request | Меняет глобальный static — утечка между корутинами | Передавать locale параметром: `Number::format($n, locale: 'de')` |
 | `Number::withLocale('de', fn() => ...)` | Безопасен если callback без I/O; опасен если callback содержит yield point (DB, HTTP) | Передавать locale параметром |
+| `Carbon::setTestNow()` / `withTestNow()` при обработке запроса | Подменяет часы всего процесса: пока callback не вернулся, эту дату читают все запросы | Передавать дату параметром |
 | `once()` на singleton-сервисе | WeakMap кэширует по объекту — singleton = один кэш на все корутины | Не использовать `once()` с per-request данными на синглтонах (антипаттерн и в Octane) |
 
 Тесты воспроизведения: `tests/StaticStateBugsTest.php`
@@ -166,7 +166,7 @@
 |---|---|---|
 | `Relation` | `$constraints` | `noConstraints()` переключает флаг, но callback внутри — чистый CPU (построение query, нет I/O). В cooperative multitasking нет yield point → другая корутина не может вклиниться |
 | `Relation` | `$selfJoinCount` | Монотонный counter для уникальных алиасов — race не вызывает дубликатов |
-| `BladeCompiler` | `$componentHashStack` | Используется только при **компиляции** шаблонов, не рендере. Шаблоны кэшируются после первого запроса |
+| `BladeCompiler` | `$componentHashStack` | Компиляция приостанавливается на чтении и записи файлов, поэтому `AsyncBladeCompiler` держит этот стек и остальное состояние компиляции в контексте корутины |
 | `ManagesLayouts` | `$parentPlaceholder` | Детерминированный кэш (hash от имени секции) — одинаковый результат для всех |
 | `View\Component` | `$factory` | `Container::getInstance()->make('view')` — `AsyncViewFactory` уже корутинно-безопасна |
 
