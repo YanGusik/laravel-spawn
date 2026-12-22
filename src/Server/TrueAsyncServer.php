@@ -723,9 +723,7 @@ class TrueAsyncServer implements ServerInterface
             $server['HTTP_HOST'] = $request->getHeader('host');
         }
 
-        foreach ($request->getHeaders() as $name => $value) {
-            $server['HTTP_'.strtoupper(str_replace('-', '_', $name))] = $value;
-        }
+        $server = array_replace($server, HeaderVariables::from($request->getHeaders()));
 
         if ($forcedHttps) {
             $server = ForcedHttps::apply($server);
