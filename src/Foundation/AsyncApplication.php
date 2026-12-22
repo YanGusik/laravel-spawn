@@ -137,11 +137,55 @@ class AsyncApplication extends Application
     /** What 'request' answers outside any request once the container holds none. */
     private ?\Illuminate\Http\Request $fallbackRequest = null;
 
+    /**
+     * The classes being built, which decide the contextual bindings, and the parameters each make() was given.
+     *
+     * Laravel pushes to these before it builds an object and pops when it is done. A constructor or a factory that
+     * suspends in between would leave its entries on top for the next request's build, and take that request's off
+     * when it goes on: an object built with another request's parameters. In async mode each coroutine has its own;
+     * a coroutine started inside a build starts with none.
+     *
+     * An assignment writes the property itself, which async mode does not read: see flush().
+     *
+     * @var array<int, string|int>
+     */
+    protected $buildStack = [] {
+        &get {
+            if (! $this->asyncMode) {
+                return $this->buildStack;
+            }
+
+            $context = coroutine_context();
+            $stacks = $this->buildStacks[$context] ??= new BuildStacks();
+
+            return $stacks->classes;
+        }
+    }
+
+    /** @var array<int, array<array-key, mixed>> */
+    protected $with = [] {
+        &get {
+            if (! $this->asyncMode) {
+                return $this->with;
+            }
+
+            $context = coroutine_context();
+            $stacks = $this->buildStacks[$context] ??= new BuildStacks();
+
+            return $stacks->parameters;
+        }
+    }
+
+    /** @var \WeakMap<\Async\Context, BuildStacks> by the coroutine's own context */
+    private \WeakMap $buildStacks;
+
     /** facadeKeysOf() per alias; emptied by alias(). @var array<string, list<string>> */
     private array $facadeKeys = [];
 
     public function __construct($basePath = null)
     {
+        $this->buildStacks = new \WeakMap();
+
         parent::__construct($basePath);
 
         foreach (ScopedService::cases() as $case) {
@@ -781,6 +825,7 @@ class AsyncApplication extends Application
     {
         parent::flush();
 
+        $this->buildStacks = new \WeakMap();
         $this->syncScopedInstances = [];
         $this->facadeKeys = [];
     }
