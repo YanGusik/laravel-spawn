@@ -101,11 +101,11 @@ under the same option: it charges before it runs the callback, and gives the att
 the callback throws.
 
 What is left is not closed. `RateLimiter::tooManyAttempts()` and `hit()` called by hand are two
-calls still: `attempt()`, or a decision on what `hit()` returns, has no window. A limit declared with an
-`afterCallback` is charged after the response, so its pre-check is all there is. And
-`ThrottleRequestsWithRedis`, which an application wires up by hand, throws away the verdict
-its own atomic script returns (`ThrottleRequestsWithRedis.php:99,120`) and re-asks in a second
-call — read from the source, not measured here.
+calls still: `attempt()`, or a decision on what `hit()` returns, has no window. A limit
+declared with an `afterCallback` is charged after the response, so its pre-check is all there
+is. And `ThrottleRequestsWithRedis`, which an application wires up by hand, throws away the
+verdict its own atomic script returns (`ThrottleRequestsWithRedis.php:99,120`) and re-asks in a
+second call — read from the source, not measured here.
 
 ---
 
