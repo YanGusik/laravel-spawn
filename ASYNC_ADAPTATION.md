@@ -171,16 +171,11 @@ $price = Number::format(1234.5);  // Other request may change locale before this
 // ✅ Pass locale as parameter
 $price = Number::format(1234.5, locale: 'de');
 
-// ❌ once() on a singleton with per-request data
-class AuthService  // registered as singleton
-{
-    public function currentUser()
-    {
-        return once(fn() => auth()->user());  // Caches first request's user for ALL requests
-    }
-}
-// ✅ Don't use once() with per-request data on singletons
-// ✅ Use once() on per-request objects (models, controllers) — that's safe
+// ❌ Once::flush() or Once::disable() in a request
+Once::flush();    // Requests already running go back to Laravel's shared once() cache: one reads another's values
+Once::disable();  // once() stops remembering for every request of the worker until Once::enable()
+// ✅ once() itself is safe, on a shared service too: AsyncOnce keeps its values per request
+// ✅ Call the closure without once() where a fresh value is needed
 
 // ❌ Storing request state in a singleton property
 class Analytics  // registered as singleton
@@ -207,7 +202,7 @@ $request->headers->get('custom-header');
 
 2. **Don't store per-request data in singletons.** Use scoped bindings (`$app->scoped()`) or pass data through method arguments.
 
-3. **Don't use `once()` on singletons** with per-request data. `once()` is safe on per-request objects (Eloquent models, controllers).
+3. **Don't call `Once::flush()` or `Once::disable()` in a request.** Both are statics of Laravel's class, one per worker, and no adapter can intercept them. `once()` itself keeps its values per request, on singletons too.
 
 4. **Don't use superglobals** (`$_GET`, `$_POST`, `$_SERVER`, `$_SESSION`). Use Laravel's `Request` object.
 
