@@ -433,6 +433,12 @@ class AsyncServiceProvider extends ServiceProvider
         }
 
         $filter = static function ($handler): void {
+            // Collision, a dev package of Laravel's skeleton, registers first and wraps the application's
+            // handler in one that has no dontReportWhen().
+            if ($handler instanceof \NunoMaduro\Collision\Adapters\Laravel\ExceptionHandler) {
+                $handler = (fn (): mixed => $this->appExceptionHandler ?? null)->call($handler);
+            }
+
             if (is_object($handler) && method_exists($handler, 'dontReportWhen')) {
                 $handler->dontReportWhen(
                     static fn (\Throwable $e): bool => \Spawn\Laravel\Server\ClientAbort::is($e)

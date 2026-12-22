@@ -91,6 +91,10 @@ class TrueAsyncServer implements ServerInterface
                     // The extension's own answer: a 4xx it raised itself, or one a handler asked for.
                     throw $e;
                 } catch (\Throwable $e) {
+                    if (ClientAbort::is($e)) {
+                        return;
+                    }
+
                     fwrite(STDERR, "\n!!! FATAL SERVER ERROR !!!\n");
                     fwrite(STDERR, 'Message: '.$e->getMessage()."\n");
                     fwrite(STDERR, 'File: '.$e->getFile().':'.$e->getLine()."\n");
