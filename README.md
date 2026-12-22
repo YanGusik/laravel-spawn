@@ -475,7 +475,9 @@ return [
         | 'on_missing' => 'next' is what makes a mount at "/" usable — a path
         | with no file behind it goes on to the kernel — and 'hide' keeps
         | public/index.php off the wire, since the front controller's source is
-        | not a response. Delete the entry to serve nothing from disk.
+        | not a response. 'dotfiles' => 'ignore' serves no dotfile and passes the
+        | request on, so the application's /.well-known routes are reached. Delete
+        | the entry to serve nothing from disk.
         |
         | Requires true_async_server 0.14.0 for the mount at "/"; on an older
         | build it is skipped with a line on stderr.
@@ -498,6 +500,7 @@ return [
                 'etag'       => true,
                 'on_missing' => 'next',
                 'hide'       => ['*.php'],
+                'dotfiles'   => 'ignore',
             ],
         ],
 

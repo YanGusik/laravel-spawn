@@ -61,6 +61,15 @@ class PublicMountTest extends TestCase
         self::assertContains('*.php', $this->shippedMounts()[0]['hide']);
     }
 
+    /**
+     * `ignore` leaves a dotfile to the kernel, whose 404 it then is; the server's default, `deny`,
+     * answers 404 itself and takes every /.well-known route of the application with it.
+     */
+    public function test_the_document_root_mount_leaves_dot_paths_to_the_kernel(): void
+    {
+        self::assertSame('ignore', $this->shippedMounts()[0]['dotfiles'] ?? null);
+    }
+
     public function test_a_root_mount_is_refused_on_an_extension_that_cannot_serve_it(): void
     {
         $server = new TrueAsyncServer('/dev/null', '/dev/null', []);
