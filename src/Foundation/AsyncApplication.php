@@ -209,7 +209,7 @@ class AsyncApplication extends Application
 
         $context = RequestContext::current();
 
-        return $context === root_context() ? null : $context;
+        return RequestContext::isRoot($context) ? null : $context;
     }
 
     /**

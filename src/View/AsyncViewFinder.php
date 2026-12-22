@@ -6,7 +6,6 @@ use Illuminate\View\FileViewFinder;
 use Spawn\Laravel\Foundation\RequestContext;
 
 use function Async\coroutine_context;
-use function Async\root_context;
 
 /**
  * A view finder in which `replaceNamespace()` changes nobody else's namespace.
@@ -72,7 +71,7 @@ class AsyncViewFinder extends FileViewFinder
         $request = RequestContext::current();
 
         // Outside a request the root context would hand the namespace to every request after it.
-        if (! $this->async || $request === root_context()) {
+        if (! $this->async || RequestContext::isRoot($request)) {
             parent::replaceNamespace($namespace, $hints);
 
             return;
