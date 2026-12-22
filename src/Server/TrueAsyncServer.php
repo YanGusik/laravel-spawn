@@ -746,7 +746,7 @@ class TrueAsyncServer implements ServerInterface
     }
 
     /**
-     * SIGTERM/SIGINT have no default disposition for a PID-1 process without
+     * SIGTERM, SIGINT and SIGQUIT have no default disposition for a PID-1 process without
      * its own handler (the common case: a bare `php artisan async:serve` as
      * the container entrypoint) — the kernel simply drops them, and
      * HttpServer::start() blocks forever. TrueAsync's own signal() lets us
@@ -756,10 +756,7 @@ class TrueAsyncServer implements ServerInterface
     private function registerShutdownSignals(HttpServer $server): void
     {
         spawn(function () use ($server): void {
-            \Async\await_any_or_fail([
-                \Async\signal(\Async\Signal::SIGINT),
-                \Async\signal(\Async\Signal::SIGTERM),
-            ]);
+            ShutdownSignal::await();
 
             try {
                 $server->stop();

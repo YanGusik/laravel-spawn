@@ -1,8 +1,10 @@
 <?php
 
 /**
- * SIGTERM end-to-end runner: `artisan async:serve` with two workers, stopped the way a
- * container stops it.
+ * Shutdown-signal end-to-end runner: `artisan async:serve` with two workers, or `async:dev`,
+ * stopped the way a container stops it.
+ *
+ * Usage: php run_sigterm.php [SIGTERM|SIGQUIT] [serve|dev]
  *
  * Pool mode stops by stop() waiting for the workers; start() then returns, the command exits,
  * and the runtime's graceful shutdown cancels what is still queued, the signal coroutine
@@ -18,6 +20,8 @@ $root   = dirname(__DIR__, 2);
 $bench  = "{$root}/tests/bench";
 $link   = "{$bench}/vendor";
 $port   = 8414;
+$signal = $argv[1] ?? 'SIGTERM';
+$dev    = ($argv[2] ?? 'serve') === 'dev';
 
 if (!file_exists($link)) {
     symlink('../../vendor', $link);
@@ -31,7 +35,8 @@ register_shutdown_function(static function () use ($link): void {
 });
 
 $process = proc_open(
-    [PHP_BINARY, "{$bench}/artisan", 'async:serve', '--host=127.0.0.1', "--port={$port}", '--workers=2'],
+    [PHP_BINARY, "{$bench}/artisan", $dev ? 'async:dev' : 'async:serve', '--host=127.0.0.1', "--port={$port}",
+        ...($dev ? [] : ['--workers=2'])],
     [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
     $pipes
 );
@@ -50,7 +55,7 @@ for ($i = 0; $i < 100 && !$up; $i++) {
 
 $check('the server accepts connections', $up);
 
-proc_terminate($process, SIGTERM);
+proc_terminate($process, constant($signal));
 
 // Read as it comes rather than to EOF: a server that does not stop must not hang the run.
 stream_set_blocking($pipes[1], false);
@@ -68,7 +73,7 @@ if ($status['running']) {
 }
 
 $check('the command exits 0', !$status['running'] && $status['exitcode'] === 0, $status['exitcode']);
-$check('a SIGTERM stop is not reported as failed', !str_contains($output, 'graceful stop failed'), $output);
+$check("a {$signal} stop is not reported as failed", !str_contains($output, 'graceful stop failed'), $output);
 
 echo "\nE2E: {$pass} passed, {$fail} failed\n";
 exit($fail === 0 ? 0 : 1);
