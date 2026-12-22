@@ -220,7 +220,7 @@ visibly; where none is named, nothing will notice the change but a reader.
    the application has: a copy is never put over a variant it was not taken from, because the
    variant can carry a method the copy would take away (`Relation::clone()`, 13.38.0). The
    variants copied cover every Laravel 13 from 13.46.0, the floor `composer.json` requires
-   (`^13.46.0`, below which composer refuses every 13 for a security advisory), to 13.48.0: a
+   (`^13.46.0`, below which composer refuses every 13 for a security advisory), to 13.49.0: a
    newer 13 installs, and one that moves a copied file is reported at start-up rather than
    refused by composer. The churn is real rather than
    theoretical: `Relation` gained `withConstraints()` and a second flag between 13.2.0 and

@@ -71,8 +71,10 @@ final class EloquentOverrides
                     'b62f8298a90775f6f981260d53f8dbfdf5a8d51a1d4905e597cbdf5d8df5cd39' => '13.43.0',
                     // Laravel 13.46.0.
                     '7ad9949373143268467701ee5cdd5674d4ad7e3d567c25a340b387d9d45a4e63' => '13.46.0',
-                    // Laravel 13.47.0 and later.
+                    // Laravel 13.47.0 to 13.48.x.
                     '92b85b336e3e5e1c01a037fbb6e421d6b9e817dd7d9a1fe299bfa1ee6475e940' => '13.48.0',
+                    // Laravel 13.49.0 and later.
+                    '1159d7d4df2410e42a0ea1d7473c0917a3ff2ea1afa7fe08cb6e01b3cea8e015' => '13.49.0',
                 ],
             ],
             'Illuminate\\Database\\Eloquent\\Concerns\\HasRelationships' => [
@@ -84,8 +86,10 @@ final class EloquentOverrides
                     '503994cc37f53f8182ce05113655c1a916f6379a1d940d2112f517d23076e32f' => '13.42.0',
                     // Laravel 13.46.0.
                     '2600c5244eec45c22c9f47c198421e756b1b2e222a5019a011b4929f7428081a' => '13.46.0',
-                    // Laravel 13.47.0 and later.
+                    // Laravel 13.47.0 to 13.48.x.
                     'cd6dddead5e25611f5c9b3c82a76313371a2668677665d307671135907321be0' => '13.48.0',
+                    // Laravel 13.49.0 and later.
+                    '322131311169f5bdbfb66679c3f768f68adc530cf21e0b7d4873bd3667acf2f6' => '13.49.0',
                 ],
             ],
         ],
@@ -112,8 +116,10 @@ final class EloquentOverrides
                     'e86185a511f4e5099315df5cc3959679502d7c9a71157cedf31a302fefc313cf' => '13.26.1',
                     // Laravel 13.46.0.
                     '96da0702b23ff063c97f3943df9e0372be9ebf3fd653ee0033ec59c5eb5e9c70' => '13.46.0',
-                    // Laravel 13.47.0 and later.
+                    // Laravel 13.47.0 to 13.48.x.
                     'd67f7b1481dc3ce7ec5c0becbb331b723c1992c14024ae8908d57b38e8e7a43f' => '13.48.0',
+                    // Laravel 13.49.0 and later.
+                    'e7c085262f39f1a64bee646fdb1af3aa47192226acc0f222707bbc546416d876' => '13.49.0',
                 ],
             ],
         ],
@@ -123,8 +129,10 @@ final class EloquentOverrides
                 [
                     // Laravel 13.26.0 to 13.46.x.
                     '25ec1bf4a0be4595f82064e534fd42fdaa62013ef6ce5a79d5a136304f44aa7a' => '13.40.0',
-                    // Laravel 13.47.0 and later.
+                    // Laravel 13.47.0 to 13.48.x.
                     'd73812bca77d6db50b2988ec85e8586b8ce192ced89219aaf25274564e81af65' => '13.48.0',
+                    // Laravel 13.49.0 and later.
+                    '2f9b4e7460fd51d03fdae2f0aeef9417ed5f6f57a95bde62053db92966320d7d' => '13.49.0',
                 ],
             ],
         ],
@@ -138,8 +146,10 @@ final class EloquentOverrides
                     '6cc643f12225f160a2005735cb33a33ac248d6834cd396ae99cfd4d1e2b2d4b2' => '13.43.0',
                     // Laravel 13.46.0.
                     '5125fa5c4baa14d1fd6e0eb3091ec007bb3760bda9f03f9e603d0dd83a2dcf22' => '13.46.0',
-                    // Laravel 13.47.0 and later.
+                    // Laravel 13.47.0 to 13.48.x.
                     'ccaa15ae39c1cd3d0cdbdadfbca9b3cd160443ce504c7786476c8a56afca99e1' => '13.48.0',
+                    // Laravel 13.49.0 and later.
+                    '37fbba946eb8185517f63f688cd72a94201fa6297f911a5fb5b33e1c877722c6' => '13.49.0',
                 ],
             ],
             'Illuminate\\Database\\Eloquent\\BroadcastsEvents' => [
