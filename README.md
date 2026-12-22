@@ -131,6 +131,76 @@ one request; under coroutines it is state shared between requests.
 
 ---
 
+## Testing your application in worker mode
+
+`php artisan test` boots an application the ordinary way, so a service that keeps the user of one
+request for the next passes its tests and fails in production. One line in `tests/TestCase.php`
+runs the same feature tests against the application booted as a worker:
+
+```php
+abstract class TestCase extends \Illuminate\Foundation\Testing\TestCase
+{
+    use \Spawn\Laravel\Testing\RunsAsWorker;
+}
+```
+
+Requests run **one at a time**: the mode finds state that leaks from one request to the next, and
+**not races between concurrent requests**. Only requests sent through the test case (`$this->get()`
+and the like) are served as a worker's. `Livewire::test()` sends its own past the test case, so a suite
+made of those is hardly covered.
+
+It needs TrueAsync PHP and `bootstrap/app.php` returning an `AsyncApplication`. With
+`ASYNC_TEST_WORKER=false` in the environment the suite runs the ordinary way: a test that passes so and
+fails in worker mode has met a defect of worker mode, or one of the limits below. Pest, `--parallel` and `php artisan test` work as usual;
+tests that extend PHPUnit's own `TestCase` are not affected.
+
+**What a test may expect.** Every request gets per-request state of its own, as in a worker. What the
+*test* sets reaches all its requests: `actingAs()`, `withSession()`, fakes, `mock()`, `instance()`,
+`config()`, the locale, `travelTo()`. What a *request* sets ends with it, except for the session. After
+a response the test sees what the request left: `Auth::user()`, `assertAuthenticated()`, session
+assertions. A service the test resolves only then is a copy of the request's. An auth guard, a session store
+or a service that holds one, or the request, does not follow the request when kept in a variable from
+before it: ask the container again.
+
+**A test also fails** when, after a request, a shared service holds an object of that request, such as
+its user, session or `Request`, even if the response was right. Services the test itself registers are
+its fakes and are not checked. Name a service that is right to do so in the test case:
+
+```php
+protected array $allowedCaptures = [\App\Services\Audited::class];
+```
+
+**Limits**
+
+- Every test boots its own application, as in Laravel. What else a service keeps of a request, such as a
+  user's id, a locale, a static property or a variable captured by a closure, shows only in a test that
+  sends two different requests.
+- `RefreshDatabase` and `DatabaseTransactions` hold a transaction, and under the PDO pool a
+  transaction belongs to one coroutine. The test and its requests share one; a coroutine the request
+  *spawns* does not, and its query throws (to stderr, if the request does not wait for the coroutine).
+  Such a test needs `DatabaseTruncation` and a database other than `:memory:`.
+- A coroutine still running after the response is waited for, up to 5 seconds, then cancelled.
+- What the test sets to the very value the last request left goes unnoticed, and the next request starts
+  without it, for `Log::withContext()`, `View::share()`, the permission team and per-request services.
+- What a request puts into the container with `app()->instance()` under a name nothing is bound to, or
+  bound with `bind()`, is gone when the test asks for it after the response.
+- `Inertia::share()`, `setRootView()`, `version()` and the like called in the test itself do not reach its
+  requests.
+- The `array` cache store lives as long as the test, not the request, in place of a real store.
+- Artisan commands and queued jobs the test runs itself get the same application, in async mode.
+- Of a per-request service the test changed, a request gets the service's own properties and the items of
+  its arrays and collections. A change inside another object it holds may be missed, in the request or in
+  the test after it, or stay after the request. An entry that itself holds an auth manager or a session may
+  stay the first one or go missing, and so may what the test added to a list with such an entry. Once a
+  request writes over what the test wrote, that is over, as in a worker; what a request only adds to a list
+  the test wrote to stays. A service the test writes to after a response may count as the test's
+  whole, with what the request left in it.
+- A guard, session or request more than three objects deep in a service is not noticed.
+- An application's shared service the *test* gave the signed-in user is reported as well. A service that
+  kept a user the same request signed out, or a session it took from the test, is not.
+
+---
+
 ## Docker quick start
 
 ### TrueAsyncServer (better)

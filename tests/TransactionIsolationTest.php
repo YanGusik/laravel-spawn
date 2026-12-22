@@ -368,6 +368,27 @@ class TransactionIsolationTest extends AsyncTestCase
         $this->assertSame(['BEGIN', 'COMMIT'], $closed->getPdo()->log);
     }
 
+    public function test_the_sweep_stops_at_the_level_the_request_started_at(): void
+    {
+        $conn = $this->makeMockConnection(AsyncMySqlConnection::class, null, ['name' => 'main']);
+        $conn->bootCompleted();
+
+        $results = $this->runParallel([
+            'a' => function () use ($conn) {
+                $conn->beginTransaction();
+                $untouched = \Spawn\Laravel\Database\TransactionSweep::rollBackOpen([$conn], ['main' => 1]);
+
+                $conn->beginTransaction();
+                $swept = \Spawn\Laravel\Database\TransactionSweep::rollBackOpen([$conn], ['main' => 1]);
+
+                return [$untouched, $swept, $conn->transactionLevel()];
+            },
+        ]);
+
+        $this->assertSame([[], ['main'], 1], $results['a']);
+        $this->assertSame(['BEGIN', 'SAVEPOINT trans2', 'ROLLBACK TO SAVEPOINT trans2'], $conn->getPdo()->log);
+    }
+
     public function test_the_sweep_leaves_another_coroutines_transaction_alone(): void
     {
         $conn = $this->makeMockConnection(AsyncMySqlConnection::class);

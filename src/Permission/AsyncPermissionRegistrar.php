@@ -20,7 +20,7 @@ use Spawn\Laravel\Foundation\RequestContext;
  */
 class AsyncPermissionRegistrar extends PermissionRegistrar
 {
-    private const CTX_TEAM_ID = 'permission.team_id';
+    public const CTX_TEAM_ID = 'permission.team_id';
     private const CTX_WILDCARD_INDEX = 'permission.wildcard_index';
 
     private bool $async = false;

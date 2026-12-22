@@ -2,6 +2,7 @@
 
 namespace Spawn\Laravel\Database;
 
+use Async\Context;
 use Carbon\CarbonInterval;
 use Closure;
 use DateTimeInterface;
@@ -74,6 +75,21 @@ trait PerRequestConnectionState
         }
 
         return $state;
+    }
+
+    /**
+     * Give $to the state $from holds for this connection: the query log a test switched on covers every request it
+     * sends, each of which runs in a context of its own.
+     *
+     * @internal for {@see \Spawn\Laravel\Testing\TestWorker}
+     */
+    public function shareRequestState(Context $from, Context $to): void
+    {
+        $state = $this->requestStateKey === null ? null : $from->find($this->requestStateKey);
+
+        if ($state !== null) {
+            $to->set($this->requestStateKey, $state, replace: true);
+        }
     }
 
     private function coroutineState(): ConnectionCoroutineState

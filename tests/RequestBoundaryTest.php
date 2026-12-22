@@ -2,6 +2,7 @@
 
 namespace Spawn\Laravel\Tests;
 
+use Async\Context;
 use Async\Scope;
 use Spawn\Laravel\Foundation\RequestContext;
 use Spawn\Laravel\Log\RequestLogContext;
@@ -50,6 +51,25 @@ class RequestBoundaryTest extends AsyncTestCase
         }]);
 
         $this->assertSame(['from' => 'nested'], $results['a']);
+    }
+
+    public function test_a_request_can_be_given_a_context_of_its_own_until_the_mark_is_removed(): void
+    {
+        [$before, $during, $inChild, $after] = $this->runParallel(['a' => function () {
+            $context = new Context();
+            $before = RequestContext::current();
+
+            RequestContext::begin($context);
+            $during = RequestContext::current() === $context;
+            $inChild = await(spawn(fn () => RequestContext::current() === $context));
+            RequestContext::end();
+
+            return [$before, $during, $inChild, RequestContext::current()];
+        }])['a'];
+
+        $this->assertTrue($during);
+        $this->assertTrue($inChild);
+        $this->assertSame($before, $after);
     }
 
     public function test_outside_any_request_a_nested_scope_inherits_the_state(): void

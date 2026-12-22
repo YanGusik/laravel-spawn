@@ -14,8 +14,8 @@ use Spawn\Laravel\Foundation\RequestContext;
  */
 class AsyncRouter extends Router
 {
-    private const CTX_CURRENT_ROUTE   = 'router.current';
-    private const CTX_CURRENT_REQUEST = 'router.currentRequest';
+    public const CTX_CURRENT_ROUTE   = 'router.current';
+    public const CTX_CURRENT_REQUEST = 'router.currentRequest';
 
     private bool $async = false;
 

@@ -6,6 +6,7 @@ use Async\Context;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Client\Factory;
 use Spawn\Laravel\Foundation\RequestContext;
+use WeakMap;
 
 /**
  * An HTTP client factory whose stubs and recordings belong to the request that installed
@@ -45,7 +46,11 @@ class AsyncHttpFactory extends Factory
         'allowedStrayRequestUrls',
     ];
 
-    private const CTX_KEY = 'http-client.state';
+    /**
+     * Holds a WeakMap from factory to HttpClientState: the root context outlives an application, and the factory of the
+     * next one starts without the fakes of the last.
+     */
+    public const CTX_KEY = 'http-client.state';
 
     /**
      * The context the last state came from, held so that its object handle cannot be handed
@@ -99,12 +104,20 @@ class AsyncHttpFactory extends Factory
         }
 
         // Outside a request a nested scope inherits the fakes the scopes above it installed.
-        $state = RequestContext::inRequest() ? $context->findLocal(self::CTX_KEY) : $context->find(self::CTX_KEY);
+        $states = RequestContext::inRequest() ? $context->findLocal(self::CTX_KEY) : $context->find(self::CTX_KEY);
 
-        if (! $state instanceof HttpClientState) {
-            $state = new HttpClientState();
-            $context->set(self::CTX_KEY, $state, true);
+        if (! isset($states[$this])) {
+            $states = $context->findLocal(self::CTX_KEY);
+
+            if ($states === null) {
+                $states = new WeakMap();
+                $context->set(self::CTX_KEY, $states, true);
+            }
+
+            $states[$this] = new HttpClientState();
         }
+
+        $state = $states[$this];
 
         $this->memoContext = $context;
         $this->memoState = $state;

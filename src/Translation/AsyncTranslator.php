@@ -27,9 +27,9 @@ use function Async\coroutine_context;
  */
 class AsyncTranslator extends Translator
 {
-    private const CTX_KEY = 'translator.locale';
+    public const CTX_KEY = 'translator.locale';
 
-    private const CTX_FALLBACK = 'translator.fallback';
+    public const CTX_FALLBACK = 'translator.fallback';
 
     /** Set while this coroutine is inside has() or a missing-key callback. */
     private const CTX_MISSING_KEYS_OFF = 'translator.missing-keys.off';

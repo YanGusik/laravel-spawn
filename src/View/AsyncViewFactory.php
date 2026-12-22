@@ -61,7 +61,7 @@ class AsyncViewFactory extends Factory
         'renderedOnce',
     ];
 
-    private const CTX_KEY = 'view.shared';
+    public const CTX_KEY = 'view.shared';
 
     private const RENDER_STATE_KEY = 'view.render-state';
 

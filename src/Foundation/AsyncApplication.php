@@ -82,6 +82,18 @@ class AsyncApplication extends Application
      */
     private array $replacedInstances = [];
 
+    /** Told the alias and the object of each per-request service that was built: see observePerRequest(). */
+    private ?Closure $onPerRequestBuilt = null;
+
+    /** Told the alias whose object a test dropped between its requests. */
+    private ?Closure $onDroppedByTest = null;
+
+    /** @var \WeakMap<object, true>|null what a test put in place of a service, also when it has taken it away again */
+    private ?\WeakMap $testDoubles = null;
+
+    /** @var array<string, true> by alias, the services a test replaced, bound anew or extended between its requests */
+    private array $replacedByTest = [];
+
     /**
      * async.diagnostics as read when async mode started: whether a shared service replaced
      * from inside a request is reported.
@@ -117,6 +129,11 @@ class AsyncApplication extends Application
      */
     private array $bootScopedObjects = [];
 
+    /**
+     * Whether the code running now is a test's own, between the requests it sends: see betweenRequests().
+     */
+    private bool $betweenRequests = false;
+
     /** What 'request' answers outside any request once the container holds none. */
     private ?\Illuminate\Http\Request $fallbackRequest = null;
 
@@ -146,11 +163,43 @@ class AsyncApplication extends Application
      */
     public function runningInConsole(): bool
     {
-        if ($this->asyncMode) {
+        if ($this->asyncMode && ! $this->betweenRequests) {
             return false;
         }
 
         return parent::runningInConsole();
+    }
+
+    /**
+     * Say whether the calls that follow come from a test between its requests, or from a request.
+     *
+     * A test keeps its per-request state in a context, so that `actingAs()` and `assertAuthenticated()` have one to
+     * write to and read from, and is still nobody's request: a service it replaces is replaced for every request it
+     * sends, as from the worker itself, runningInConsole() answers as in any test, and the facades of per-request
+     * services stand on the service rather than on a proxy, so a mock made from one has the service's class.
+     */
+    public function betweenRequests(bool $between): void
+    {
+        $this->betweenRequests = $between;
+
+        if (! $between) {
+            $this->restorePerRequestFacades();
+
+            return;
+        }
+
+        foreach ($this->scopedAliases() as $alias) {
+            $replacement = isset($this->replacedInstances[$alias]) ? $this->instances[$alias] ?? null : null;
+
+            foreach ($this->facadeKeysOf($alias) as $key) {
+                if (! FacadeCache::holdsProxy($key)) {
+                    continue;
+                }
+
+                // The replacement goes back in place of the proxy: a second shouldReceive() has to find the mock there.
+                is_object($replacement) ? FacadeCache::put($key, $replacement) : FacadeCache::forget($key);
+            }
+        }
     }
 
     /**
@@ -229,6 +278,18 @@ class AsyncApplication extends Application
             $this->rebound($alias);
 
             return;
+        }
+
+        if ($this->betweenRequests) {
+            $this->replacedByTest[$alias] = true;
+
+            // The object the test's context holds is decorated too, as the resolved one is in any test.
+            $key = $this->perRequestKey($alias) ?? $alias;
+            $held = RequestContext::current()->find($key);
+
+            if (is_object($held)) {
+                RequestContext::current()->set($key, $closure($held, $this), replace: true);
+            }
         }
 
         if (! isset($this->instances[$alias]) || ! $this->isScopedAlias($alias)) {
@@ -344,8 +405,18 @@ class AsyncApplication extends Application
             return $this->replaceRequest($abstract, $instance, $context);
         }
 
-        if ($context === root_context()) {
+        if ($this->betweenRequests) {
+            // What the last request, or the test itself, built for the alias would answer before the replacement.
+            $this->dropByTest($alias);
+        }
+
+        if ($this->betweenRequests || $context === root_context()) {
             $this->replacedInstances[$alias] = true;
+
+            if ($this->betweenRequests) {
+                $this->replacedByTest[$alias] = true;
+                $this->noteTestDouble($instance);
+            }
 
             return parent::instance($abstract, $instance);
         }
@@ -379,6 +450,7 @@ class AsyncApplication extends Application
 
         $this->reportSharedReplacement($alias);
         $this->replacedInstances[$alias] = true;
+        unset($this->replacedByTest[$alias]);
 
         return parent::instance($abstract, $instance);
     }
@@ -453,11 +525,27 @@ class AsyncApplication extends Application
     /**
      * Drop the object instance() put in, from the request when called inside one.
      */
+    /**
+     * What bind() and its kin call for the instance they put out of date.
+     */
+    protected function dropStaleInstances($abstract)
+    {
+        // A contract bound anew stops being an alias, and the service behind it stays as it is.
+        if ($this->betweenRequests && $abstract === $this->getAlias($abstract)) {
+            $this->forgetInstance($abstract);
+            $this->replacedByTest[$abstract] = true;
+        }
+
+        parent::dropStaleInstances($abstract);
+    }
+
     public function forgetInstance($abstract)
     {
         $alias = $this->getAlias($abstract);
 
-        if ($this->asyncMode && RequestContext::current() !== root_context()) {
+        if ($this->asyncMode && $this->betweenRequests && $alias !== 'request') {
+            $this->dropByTest($alias);
+        } elseif ($this->asyncMode && RequestContext::current() !== root_context()) {
             // The server's request is the answer for the rest of the request.
             if ($alias === 'request') {
                 return;
@@ -480,7 +568,7 @@ class AsyncApplication extends Application
             }
         }
 
-        unset($this->replacedInstances[$alias], $this->syncScopedInstances[$alias]);
+        unset($this->replacedInstances[$alias], $this->replacedByTest[$alias], $this->syncScopedInstances[$alias]);
 
         parent::forgetInstance($abstract);
     }
@@ -564,6 +652,15 @@ class AsyncApplication extends Application
         // object every time and never caches. Serving it from the context would hand
         // back an object built for somebody else's parameters.
         if ($this->asyncMode && $parameters === []) {
+            // Takes in #[Bind], #[Scoped] and #[Singleton] before the first object is built, not after. An attribute's
+            // binding is the application's, though the test may be the first to ask for it.
+            if (! isset($this->bindings[$alias]) && ! isset($this->instances[$alias])) {
+                $replacedByTest = $this->replacedByTest;
+                $this->getConcrete($alias);
+                $this->isShared($alias);
+                $this->replacedByTest = $replacedByTest;
+            }
+
             $instance = $this->tryResolveScoped($alias);
 
             // A contextual binding outranks a replacement, as it outranks an instance() in Laravel.
@@ -584,7 +681,41 @@ class AsyncApplication extends Application
             }
         }
 
-        return parent::resolve($abstract, $parameters, $raiseEvents);
+        $resolved = parent::resolve($abstract, $parameters, $raiseEvents);
+
+        if (isset($this->replacedByTest[$alias])) {
+            $this->noteTestDouble($resolved);
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * @param  Closure(string, object): void  $built  told the alias and the object of each per-request service, once it
+     *   is built and its resolving callbacks have run
+     * @param  Closure(string): void  $dropped  told the alias whose object a test replaced or forgot between requests
+     */
+    public function observePerRequest(Closure $built, Closure $dropped): void
+    {
+        $this->onPerRequestBuilt = $built;
+        $this->onDroppedByTest = $dropped;
+    }
+
+    /**
+     * Forget what the test's context holds for the alias.
+     */
+    private function dropByTest(string $alias): void
+    {
+        RequestContext::current()->unset($this->perRequestKey($alias) ?? $alias);
+        $this->onDroppedByTest?->__invoke($alias);
+    }
+
+    private function noteTestDouble(mixed $double): void
+    {
+        if (is_object($double)) {
+            $this->testDoubles ??= new \WeakMap();
+            $this->testDoubles[$double] = true;
+        }
     }
 
     /**
@@ -631,6 +762,12 @@ class AsyncApplication extends Application
         parent::forgetScopedInstances();
 
         $this->syncScopedInstances = [];
+
+        if ($this->betweenRequests) {
+            foreach ([...$this->scopedInstances, ...array_keys($this->scopedBindings)] as $abstract) {
+                $this->dropByTest($this->getAlias($abstract));
+            }
+        }
     }
 
     public function forgetInstances()
@@ -760,6 +897,7 @@ class AsyncApplication extends Application
         // fire here too: parent::resolve() is bypassed for scoped services, and it is the
         // only other place that fires them.
         $this->fireResolvingCallbacks($alias, $instance);
+        $this->onPerRequestBuilt?->__invoke($alias, $instance);
 
         return $instance;
     }
@@ -907,7 +1045,7 @@ class AsyncApplication extends Application
      */
     private function requestCallbacks(): ?PerRequestCallbacks
     {
-        if (! $this->asyncMode) {
+        if (! $this->asyncMode || $this->betweenRequests) {
             return null;
         }
 
@@ -992,7 +1130,8 @@ class AsyncApplication extends Application
     {
         $name = is_string($provider) ? $provider : $provider::class;
 
-        if ($this->asyncMode && RequestContext::inRequest() && $this->getProvider($provider) === null) {
+        if ($this->asyncMode && ! $this->betweenRequests && RequestContext::inRequest()
+            && $this->getProvider($provider) === null) {
             error_log("[async] {$name} was registered while a request was served: what it configures stays in "
                 ."that request. List it in async.boot_providers to register it at worker start");
         }
@@ -1078,22 +1217,43 @@ class AsyncApplication extends Application
      * lazily built singleton captures. Asked before either, the answer is empty and says
      * nothing about the application.
      *
+     * @param  bool  $exceptTestDoubles  leave out what only a service the test replaced holds: a mock or a fake records
+     *   the objects it is given
+     * @param  array<string, object[]>  $alsoPerRequest  name => objects of the request the container does not know
      * @return array<string, array<string, string>> shared alias => (path to the captured
-     *   object => the per-request alias it serves)
+     *   object => the per-request alias it serves), the path empty where the service itself is one of $alsoPerRequest
      */
-    public function perRequestCaptures(): array
+    public function perRequestCaptures(bool $exceptTestDoubles = false, array $alsoPerRequest = []): array
     {
-        $identity = $this->perRequestIdentity();
+        $identity = $this->perRequestIdentity() + $alsoPerRequest;
 
         if ($identity === []) {
             return [];
         }
 
-        $audit = PerRequestCaptureAudit::against($identity, [$this]);
+        $doubles = [];
+
+        if ($exceptTestDoubles) {
+            foreach ($this->testDoubles ?? [] as $double => $_) {
+                $doubles[] = $double;
+            }
+        }
+
+        $audit = PerRequestCaptureAudit::against($identity, [$this, ...$doubles]);
         $found = [];
 
         foreach ($this->instances as $alias => $instance) {
-            if (! is_object($instance) || $instance === $this || $audit->isPerRequest($instance)) {
+            if (! is_object($instance) || $instance === $this || in_array($instance, $doubles, true)) {
+                continue;
+            }
+
+            foreach ($alsoPerRequest as $name => $objects) {
+                if (in_array($instance, $objects, true)) {
+                    $found[$alias] = ['' => $name];
+                }
+            }
+
+            if ($audit->isPerRequest($instance)) {
                 continue;
             }
 
@@ -1105,6 +1265,16 @@ class AsyncApplication extends Application
         }
 
         return $found;
+    }
+
+    /**
+     * An audit against the per-request services the current request holds so far.
+     *
+     * @param  array<string, object[]>  $also  name => further objects of the request
+     */
+    public function perRequestAudit(array $also = []): PerRequestCaptureAudit
+    {
+        return PerRequestCaptureAudit::against($this->perRequestIdentity() + $also, [$this]);
     }
 
     /**
@@ -1369,6 +1539,27 @@ class AsyncApplication extends Application
                 }
             }
         }
+    }
+
+    /**
+     * The per-request services the current request holds so far, by alias.
+     *
+     * @return array<string, object>
+     */
+    public function perRequestInstances(): array
+    {
+        $context = RequestContext::current();
+        $held = [];
+
+        foreach ($this->scopedAliases() as $alias) {
+            $instance = $context->find($this->perRequestKeys[$alias]);
+
+            if (is_object($instance)) {
+                $held[$alias] = $instance;
+            }
+        }
+
+        return $held;
     }
 
     /**
