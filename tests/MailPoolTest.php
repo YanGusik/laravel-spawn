@@ -3,7 +3,13 @@
 namespace Spawn\Laravel\Tests;
 
 use Illuminate\Config\Repository;
+use Illuminate\Events\Dispatcher;
+use Illuminate\Filesystem\Filesystem;
+use Illuminate\Mail\Events\MessageSending;
 use Illuminate\Mail\MailManager;
+use Illuminate\View\Engines\EngineResolver;
+use Illuminate\View\Factory;
+use Illuminate\View\FileViewFinder;
 use Spawn\Laravel\Foundation\AsyncApplication;
 use Spawn\Laravel\Mail\MailPool;
 use Spawn\Laravel\Mail\PooledTransport;
@@ -11,7 +17,9 @@ use Spawn\Laravel\Tests\Fixtures\RecordingTransport;
 use Spawn\Laravel\Tests\Fixtures\SendLog;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 use Symfony\Component\Mailer\Transport\NullTransport;
+use Symfony\Component\Mailer\Transport\RoundRobinTransport;
 use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransport;
+use Symfony\Component\Mime\Address;
 use Symfony\Component\Mime\Email;
 use Symfony\Component\Mime\RawMessage;
 
@@ -150,6 +158,71 @@ class MailPoolTest extends AsyncTestCase
         MailPool::configure($app);
 
         $this->assertInstanceOf(NullTransport::class, $manager->createSymfonyTransport($this->smtpConfig()));
+    }
+
+    /**
+     * A staging worker redirects its mail with `Mail::alwaysTo()` in a provider, which is
+     * written on the mailer: one built again would send to the real recipients.
+     */
+    public function test_the_addresses_a_provider_set_on_a_mailer_survive_the_pool(): void
+    {
+        $app = $this->appWithMailers(['smtp' => $this->smtpConfig()]);
+        $manager = $app->make('mail.manager');
+        $mailer = $manager->mailer('smtp');
+
+        $manager->alwaysTo('staging@example.com', 'Staging');
+        $manager->alwaysFrom('app@example.com', 'App');
+        $manager->alwaysReplyTo('support@example.com');
+        $manager->alwaysReturnPath('bounces@example.com');
+
+        MailPool::configure($app);
+
+        $this->assertInstanceOf(PooledTransport::class, $manager->mailer('smtp')->getSymfonyTransport());
+
+        $sent = [];
+        $app->make('events')->listen(MessageSending::class, function (MessageSending $event) use (&$sent): bool {
+            $sent[] = $event->message;
+
+            return false;
+        });
+
+        $manager->raw('hello', fn ($message) => $message->to('customer@example.com')->subject('Hi'));
+
+        $this->assertCount(1, $sent);
+        $this->assertSame(['"Staging" <staging@example.com>'], $this->addresses($sent[0]->getTo()));
+        $this->assertSame(['"App" <app@example.com>'], $this->addresses($sent[0]->getFrom()));
+        $this->assertSame(['support@example.com'], $this->addresses($sent[0]->getReplyTo()));
+        $this->assertSame('bounces@example.com', $sent[0]->getReturnPath()?->getAddress());
+        $this->assertSame($mailer, $manager->mailer('smtp'), 'a service that took the mailer at boot holds another one');
+    }
+
+    public function test_a_failover_mailer_resolved_at_boot_is_pooled_too(): void
+    {
+        $app = $this->appWithMailers([
+            'smtp'     => $this->smtpConfig(),
+            'failover' => ['transport' => 'failover', 'mailers' => ['smtp']],
+        ]);
+        $app->instance(\Psr\Log\LoggerInterface::class, new \Psr\Log\NullLogger());
+        $manager = $app->make('mail.manager');
+        $manager->mailer('failover')->alwaysTo('staging@example.com');
+
+        MailPool::configure($app);
+
+        $members = (new \ReflectionProperty(RoundRobinTransport::class, 'transports'))
+            ->getValue($manager->mailer('failover')->getSymfonyTransport());
+
+        $this->assertInstanceOf(PooledTransport::class, $members[0]);
+    }
+
+    public function test_a_transport_the_application_put_on_a_mailer_at_boot_stays(): void
+    {
+        $app = $this->appWithMailers(['smtp' => $this->smtpConfig()]);
+        $manager = $app->make('mail.manager');
+        $manager->mailer('smtp')->setSymfonyTransport($own = new NullTransport());
+
+        MailPool::configure($app);
+
+        $this->assertSame($own, $manager->mailer('smtp')->getSymfonyTransport());
     }
 
     /**
@@ -357,6 +430,33 @@ class MailPoolTest extends AsyncTestCase
         $app->singleton('mail.manager', fn ($app) => new MailManager($app));
 
         return $app;
+    }
+
+    /**
+     * An application with a pooled mail manager over the given mailers, the first the default.
+     *
+     * @param  array<string, array<string, mixed>>  $mailers
+     */
+    private function appWithMailers(array $mailers): AsyncApplication
+    {
+        $app = $this->appWithMail(['enabled' => true]);
+
+        $app->make('config')->set('mail', ['default' => array_key_first($mailers), 'mailers' => $mailers]);
+        $app->instance('events', new Dispatcher($app));
+        $app->instance('view', new Factory(
+            new EngineResolver(), new FileViewFinder(new Filesystem(), []), $app->make('events'),
+        ));
+
+        return $app;
+    }
+
+    /**
+     * @param  Address[]  $addresses
+     * @return list<string>
+     */
+    private function addresses(array $addresses): array
+    {
+        return array_map(static fn (Address $address): string => $address->toString(), $addresses);
     }
 
     /** @return array<string, mixed> the mailer config a `mail.mailers.smtp` entry gives the manager */
