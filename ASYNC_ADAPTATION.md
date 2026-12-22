@@ -32,6 +32,7 @@ In async mode, multiple HTTP requests execute concurrently inside a single PHP w
 | **URL** | `scopedSingleton` (in `AsyncServiceProvider`), cloned from the boot-time generator | The generator's request, cached root and scheme; the response factory's redirector |
 | **Vite** | `scopedSingleton` (in `AsyncServiceProvider`) | CSP nonce and preloaded assets |
 | **Terminating callbacks** | `AsyncApplication::terminating()` | The callbacks a request registers, run at its end and dropped with it |
+| **Trusted proxies** | [`PerRequestTrustedProxies`](src/Http/Middleware/PerRequestTrustedProxies.php) around `TrustProxies` and its subclasses | The proxies `TrustProxies` trusted for the request, `*` and `REMOTE_ADDR` included. The set of trusted headers stays worker-wide |
 | **HTTP Client** | [`AsyncHttpFactory`](src/Http/Client/AsyncHttpFactory.php) — one factory, per-request stub state | `Http::fake()`, recorded requests, response sequences, `preventStrayRequests()`. Global middleware and options stay worker-wide |
 | **Process** | [`AsyncProcessFactory`](src/Process/AsyncProcessFactory.php) — one factory, per-request fake state | `Process::fake()`, recorded processes, `preventStrayProcesses()`. Macros stay worker-wide |
 | **Log** | [`AsyncLogManager`](src/Log/AsyncLogManager.php) building [`AsyncLogger`](src/Log/AsyncLogger.php) channels | `Log::withContext()` tags, per request. Channels stay memoised, and `Log::shareContext()` stays process-wide |

@@ -40,6 +40,7 @@ class AsyncServiceProvider extends ServiceProvider
         $this->registerHttpClientAdapter();
         $this->registerProcessAdapter();
         $this->registerThrottleAdapter();
+        $this->registerTrustedProxiesAdapter();
         $this->registerTelescopeAdapter();
 
         // One object per worker; the server it reports for is thread-local to that worker.
@@ -775,6 +776,37 @@ class AsyncServiceProvider extends ServiceProvider
         $this->app->bind(
             \Illuminate\Routing\Middleware\ThrottleRequests::class,
             \Spawn\Laravel\Http\Middleware\AtomicThrottleRequests::class,
+        );
+    }
+
+    /**
+     * Keep the proxies a request trusts its own, for TrustProxies and every subclass of it.
+     *
+     * The extender is added when a class is first resolved, which is when the container knows its name:
+     * extend() takes no subclasses, beforeResolving() does.
+     */
+    private function registerTrustedProxiesAdapter(): void
+    {
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication
+            || ! function_exists('Async\\request_context')) {
+            return;
+        }
+
+        $extended = [];
+
+        $this->app->beforeResolving(
+            \Illuminate\Http\Middleware\TrustProxies::class,
+            static function (string $abstract, array $parameters, $app) use (&$extended): void {
+                if (isset($extended[$abstract])) {
+                    return;
+                }
+
+                $extended[$abstract] = true;
+
+                $app->extend($abstract, static fn (object $middleware): object => $middleware instanceof \Illuminate\Http\Middleware\TrustProxies
+                    ? new \Spawn\Laravel\Http\Middleware\PerRequestTrustedProxies($middleware)
+                    : $middleware);
+            },
         );
     }
 
