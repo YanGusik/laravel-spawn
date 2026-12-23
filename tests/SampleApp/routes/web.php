@@ -79,6 +79,7 @@ Route::get('/cookie', fn () => (string) Cookie::hasQueued('seen'));
 Route::get('/cached', fn () => Cache::remember('answer', 60, fn () => (string) random_int(1, PHP_INT_MAX)));
 Route::get('/cached-user', fn (Request $request) => Cache::remember('user', 60, fn () => $request->user())->name);
 Route::get('/now', fn () => now()->toDateString());
+Route::get('/month', fn () => now()->setDate(2026, 3, 1)->translatedFormat('F'));
 Route::get('/console', fn () => var_export(app()->runningInConsole(), true));
 
 Route::get('/settings', fn () => [

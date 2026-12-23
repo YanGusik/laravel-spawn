@@ -91,6 +91,10 @@ class TrueAsyncServer implements ServerInterface
                     // The extension's own answer: a 4xx it raised itself, or one a handler asked for.
                     throw $e;
                 } catch (\Throwable $e) {
+                    if (ClientAbort::is($e)) {
+                        return;
+                    }
+
                     fwrite(STDERR, "\n!!! FATAL SERVER ERROR !!!\n");
                     fwrite(STDERR, 'Message: '.$e->getMessage()."\n");
                     fwrite(STDERR, 'File: '.$e->getFile().':'.$e->getLine()."\n");
@@ -719,15 +723,10 @@ class TrueAsyncServer implements ServerInterface
             $server['HTTP_HOST'] = $request->getHeader('host');
         }
 
-        foreach ($request->getHeaders() as $name => $value) {
-            $server['HTTP_'.strtoupper(str_replace('-', '_', $name))] = $value;
-        }
+        $server = array_replace($server, HeaderVariables::from($request->getHeaders()));
 
-        /* With `https` on, every request is HTTPS even if a trusted proxy forwarded
-         * X-Forwarded-Proto: http. TrustProxies would otherwise let that header override
-         * HTTPS=on and make isSecure(), generated URLs and signed URLs disagree. */
-        if ($forcedHttps && array_key_exists('HTTP_X_FORWARDED_PROTO', $server)) {
-            $server['HTTP_X_FORWARDED_PROTO'] = 'https';
+        if ($forcedHttps) {
+            $server = ForcedHttps::apply($server);
         }
 
         $converted = new Request(
@@ -746,7 +745,7 @@ class TrueAsyncServer implements ServerInterface
     }
 
     /**
-     * SIGTERM/SIGINT have no default disposition for a PID-1 process without
+     * SIGTERM, SIGINT and SIGQUIT have no default disposition for a PID-1 process without
      * its own handler (the common case: a bare `php artisan async:serve` as
      * the container entrypoint) — the kernel simply drops them, and
      * HttpServer::start() blocks forever. TrueAsync's own signal() lets us
@@ -756,10 +755,7 @@ class TrueAsyncServer implements ServerInterface
     private function registerShutdownSignals(HttpServer $server): void
     {
         spawn(function () use ($server): void {
-            \Async\await_any_or_fail([
-                \Async\signal(\Async\Signal::SIGINT),
-                \Async\signal(\Async\Signal::SIGTERM),
-            ]);
+            ShutdownSignal::await();
 
             try {
                 $server->stop();
@@ -793,7 +789,7 @@ class TrueAsyncServer implements ServerInterface
 
             if (!isset($handlers[$path])) {
                 $taResponse->setTrailer('grpc-status', '12'); // UNIMPLEMENTED
-                $taResponse->setTrailer('grpc-message', "no handler registered for {$path}");
+                $taResponse->setTrailer('grpc-message', GrpcMessage::encode("no handler registered for {$path}"));
 
                 return;
             }
@@ -806,7 +802,7 @@ class TrueAsyncServer implements ServerInterface
 
                 if (!$taResponse->isEnded()) {
                     $taResponse->setTrailer('grpc-status', '13'); // INTERNAL
-                    $taResponse->setTrailer('grpc-message', $e->getMessage());
+                    $taResponse->setTrailer('grpc-message', GrpcMessage::encode(ServerError::body($e, app())));
                 }
             }
         });

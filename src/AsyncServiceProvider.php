@@ -17,6 +17,8 @@ class AsyncServiceProvider extends ServiceProvider
     {
         $this->registerConfigAdapter();
         $this->registerCacheAdapter();
+        $this->registerQueueAdapter();
+        $this->registerPasswordAdapter();
         $this->registerEventDispatcherAdapter();
         $this->registerRouterAdapter();
         $this->registerHttpKernelAdapter();
@@ -34,12 +36,15 @@ class AsyncServiceProvider extends ServiceProvider
         $this->registerMcpAdapter();
         $this->registerSentryAdapter();
         $this->registerViewAdapter();
+        $this->registerBladeCompilerAdapter();
         $this->registerViteAdapter();
         $this->registerLogContextAdapter();
         $this->registerLogAdapter();
         $this->registerHttpClientAdapter();
         $this->registerProcessAdapter();
+        $this->registerNotificationAdapter();
         $this->registerThrottleAdapter();
+        $this->registerTrustedProxiesAdapter();
         $this->registerTelescopeAdapter();
 
         // One object per worker; the server it reports for is thread-local to that worker.
@@ -212,6 +217,9 @@ class AsyncServiceProvider extends ServiceProvider
         if ($this->app->resolved($abstract)) {
             error_log("[async] {$abstract} was resolved before the package's adapter was registered: "
                 ."what already holds it keeps the shared {$stock}");
+
+            // A facade that resolved it would go on answering with the replaced object.
+            \Spawn\Laravel\Foundation\FacadeCache::forget($abstract);
         }
 
         $this->app->extend($abstract, static function (object $service, $app) use ($abstract, $stock, $adapter, $adapt) {
@@ -278,9 +286,10 @@ class AsyncServiceProvider extends ServiceProvider
     }
 
     /**
-     * Give the array cache driver per-request storage. CacheManager is a singleton and
-     * its array store keeps values in one process-wide array otherwise. An application's
-     * own array driver is left as it is.
+     * Give the array cache driver per-request storage, and the database one the connections of the
+     * current request. CacheManager is a singleton: its array store keeps values in one process-wide
+     * array otherwise, and its database store the connections of the request that first used it. An
+     * application's own driver, or its own store class behind a driver, is left as it is.
      */
     private function registerCacheAdapter(): void
     {
@@ -293,19 +302,30 @@ class AsyncServiceProvider extends ServiceProvider
                 return;
             }
 
-            if ((fn (): bool => isset($this->customCreators['array']))->call($manager)) {
-                return;
+            $custom = (fn (): array => $this->customCreators)->call($manager);
+
+            if (! isset($custom['array'])) {
+                $manager->extend('array', function ($app, array $config) {
+                    return $this->repository(
+                        new \Spawn\Laravel\Cache\AsyncArrayStore(
+                            $config['serialize'] ?? false,
+                            $this->getSerializableClasses($config),
+                        ),
+                        $config,
+                    );
+                });
             }
 
-            $manager->extend('array', function ($app, array $config) {
-                return $this->repository(
-                    new \Spawn\Laravel\Cache\AsyncArrayStore(
-                        $config['serialize'] ?? false,
-                        $this->getSerializableClasses($config),
-                    ),
-                    $config,
-                );
-            });
+            if (! isset($custom['database'])) {
+                $manager->extend('database', function ($app, array $config) {
+                    $repository = $this->createDatabaseDriver($config);
+                    $store = $repository->getStore();
+
+                    return $store::class === \Illuminate\Cache\DatabaseStore::class
+                        ? $repository->setStore(\Spawn\Laravel\Cache\AsyncDatabaseStore::from($store, $app, $config))
+                        : $repository;
+                });
+            }
         };
 
         $this->app->afterResolving('cache', $adapt);
@@ -313,6 +333,72 @@ class AsyncServiceProvider extends ServiceProvider
         if ($this->app->resolved('cache')) {
             $adapt($this->app->make('cache'));
         }
+    }
+
+    /**
+     * Give the database queue and the repository of job batches, which the worker shares, the connection of the
+     * current request.
+     */
+    private function registerQueueAdapter(): void
+    {
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            return;
+        }
+
+        $app = $this->app;
+
+        $adapt = static function ($manager) use ($app): void {
+            if (! $manager instanceof \Illuminate\Queue\QueueManager) {
+                return;
+            }
+
+            $connector = (fn (): ?\Closure => $this->connectors['database'] ?? null)->call($manager);
+
+            if ($connector !== null) {
+                $manager->addConnector(
+                    'database',
+                    static fn () => new \Spawn\Laravel\Queue\AsyncDatabaseConnector($connector(), $app),
+                );
+            }
+        };
+
+        $app->afterResolving('queue', $adapt);
+
+        if ($app->resolved('queue')) {
+            $adapt($app->make('queue'));
+        }
+
+        $this->adaptExactly(
+            \Illuminate\Bus\DatabaseBatchRepository::class,
+            \Illuminate\Bus\DatabaseBatchRepository::class,
+            \Spawn\Laravel\Bus\AsyncDatabaseBatchRepository::class,
+            \Spawn\Laravel\Bus\AsyncDatabaseBatchRepository::from(...),
+        );
+    }
+
+    /**
+     * One password broker manager per request, from whatever binding there is. A broker keeps the connection of its
+     * tokens and the user provider of the request's auth manager. A manager of the application's own stays.
+     */
+    private function registerPasswordAdapter(): void
+    {
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            return;
+        }
+
+        $this->app->perRequest('auth.password');
+
+        $this->app->extend('auth.password', static fn ($manager, $app) =>
+            $manager::class === \Illuminate\Auth\Passwords\PasswordBrokerManager::class
+                ? new \Spawn\Laravel\Auth\AsyncPasswordBrokerManager($app)
+                : $manager);
+
+        $this->app->scopedSeeder('auth.password', static function (object $manager, object $boot): void {
+            if ($manager instanceof \Spawn\Laravel\Auth\AsyncPasswordBrokerManager
+                && $boot instanceof \Spawn\Laravel\Auth\AsyncPasswordBrokerManager) {
+                $manager->adopt($boot);
+            }
+        });
     }
 
     private function registerSocialiteAdapter(): void
@@ -340,13 +426,17 @@ class AsyncServiceProvider extends ServiceProvider
 
     private function registerEventDispatcherAdapter(): void
     {
-        $this->app->singleton('events', function ($app) {
-            // The resolvers Laravel's own EventServiceProvider sets: queued listeners and after-commit events ask them.
-            return (new \Spawn\Laravel\Events\AsyncDispatcher($app))
-                ->setQueueResolver(fn () => $app->make(\Illuminate\Contracts\Queue\Factory::class))
-                ->setTransactionManagerResolver(
-                    fn () => $app->bound('db.transactions') ? $app->make('db.transactions') : null,
-                );
+        // The dispatcher is in use long before this provider: Laravel's own providers and any registered earlier listen
+        // on it, and the console kernel keeps it. An extender rather than a new binding, so that the callbacks of
+        // resolving('events') do not run for it a second time.
+        $this->app->extend('events', static function ($events, $app) {
+            if ($events instanceof \Spawn\Laravel\Events\AsyncDispatcher || ! $events instanceof \Illuminate\Events\Dispatcher) {
+                return $events;
+            }
+
+            \Spawn\Laravel\Foundation\FacadeCache::forget('events');
+
+            return (new \Spawn\Laravel\Events\AsyncDispatcher($app))->adopt($events);
         });
 
         // DatabaseServiceProvider::boot() calls Model::setEventDispatcher($app['events'])
@@ -400,6 +490,20 @@ class AsyncServiceProvider extends ServiceProvider
             'sqlsrv',
             fn($pdo, $db, $prefix, $config) => new \Spawn\Laravel\Database\AsyncSqlServerConnection($pdo, $db, $prefix, $config),
         );
+
+        // A manager of the application's own stays.
+        if ($this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            $this->app->extend('db', static function ($db, $app) {
+                if ($db::class !== \Illuminate\Database\DatabaseManager::class) {
+                    return $db;
+                }
+
+                // A provider before this one may have used the facade, which would go on answering with $db.
+                \Spawn\Laravel\Foundation\FacadeCache::forget('db');
+
+                return (new \Spawn\Laravel\Database\AsyncDatabaseManager($app, $app['db.factory']))->adopt($db);
+            });
+        }
     }
 
     /**
@@ -432,6 +536,12 @@ class AsyncServiceProvider extends ServiceProvider
         }
 
         $filter = static function ($handler): void {
+            // Collision, a dev package of Laravel's skeleton, registers first and wraps the application's
+            // handler in one that has no dontReportWhen().
+            if ($handler instanceof \NunoMaduro\Collision\Adapters\Laravel\ExceptionHandler) {
+                $handler = (fn (): mixed => $this->appExceptionHandler ?? null)->call($handler);
+            }
+
             if (is_object($handler) && method_exists($handler, 'dontReportWhen')) {
                 $handler->dontReportWhen(
                     static fn (\Throwable $e): bool => \Spawn\Laravel\Server\ClientAbort::is($e)
@@ -656,9 +766,18 @@ class AsyncServiceProvider extends ServiceProvider
             \Illuminate\View\Factory::class,
             \Spawn\Laravel\View\AsyncViewFactory::class,
             static function (\Illuminate\View\Factory $stock, $app): \Spawn\Laravel\View\AsyncViewFactory {
+                $finder = $stock->getFinder();
+
+                if ($finder::class === \Illuminate\View\FileViewFinder::class) {
+                    $finder = new \Spawn\Laravel\View\AsyncViewFinder($finder);
+                } else {
+                    error_log('[async] the view finder is '.$finder::class.', not '.\Illuminate\View\FileViewFinder::class
+                        .': it is left as it is, and a namespace one request replaces is replaced for all of them');
+                }
+
                 $factory = new \Spawn\Laravel\View\AsyncViewFactory(
                     $stock->getEngineResolver(),
-                    $stock->getFinder(),
+                    $finder,
                     $stock->getDispatcher(),
                 );
 
@@ -678,6 +797,16 @@ class AsyncServiceProvider extends ServiceProvider
 
                 return $factory;
             },
+        );
+    }
+
+    private function registerBladeCompilerAdapter(): void
+    {
+        $this->adaptExactly(
+            'blade.compiler',
+            \Illuminate\View\Compilers\BladeCompiler::class,
+            \Spawn\Laravel\View\AsyncBladeCompiler::class,
+            static fn (\Illuminate\View\Compilers\BladeCompiler $stock) => new \Spawn\Laravel\View\AsyncBladeCompiler($stock),
         );
     }
 
@@ -703,6 +832,10 @@ class AsyncServiceProvider extends ServiceProvider
      * LogServiceProvider is registered from Application::__construct and is not deferred, so
      * a plain singleton() here replaces its binding for good — no extend() dance of the kind
      * the translator needs. What the replacement changes is in {@see AsyncLogManager}.
+     *
+     * A provider registered earlier may have used the log already, as sentry-laravel does to add
+     * its channels. Those drivers move to the replacement, and the facade lets go of the manager
+     * it resolved, which would otherwise answer it for the life of the worker.
      */
     private function registerLogAdapter(): void
     {
@@ -710,7 +843,14 @@ class AsyncServiceProvider extends ServiceProvider
             return;
         }
 
+        $resolved = $this->app->resolved('log') ? $this->app->make('log') : null;
+
         $this->app->singleton('log', fn ($app) => new \Spawn\Laravel\Log\AsyncLogManager($app));
+
+        if ($resolved instanceof \Illuminate\Log\LogManager) {
+            $this->app->make('log')->adopt($resolved);
+            \Spawn\Laravel\Foundation\FacadeCache::forget('log');
+        }
     }
 
     /**
@@ -755,12 +895,28 @@ class AsyncServiceProvider extends ServiceProvider
         );
     }
 
+    private function registerNotificationAdapter(): void
+    {
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            return;
+        }
+
+        $this->adaptExactly(
+            \Illuminate\Notifications\ChannelManager::class,
+            \Illuminate\Notifications\ChannelManager::class,
+            \Spawn\Laravel\Notifications\AsyncChannelManager::class,
+            static fn (\Illuminate\Notifications\ChannelManager $stock, $app) =>
+                (new \Spawn\Laravel\Notifications\AsyncChannelManager($app))->adopt($stock),
+        );
+    }
+
     /**
      * Answer the `throttle` middleware with the one that charges before it decides.
      *
      * The alias resolves the framework class through the container, so a binding here
      * reaches every route that names `throttle`, and an application that binds its own
-     * throttle keeps it — the container answers the last binding.
+     * throttle keeps it — the container answers the last binding. `RateLimiter::attempt()` is the
+     * same decision made by hand, and goes with it.
      */
     private function registerThrottleAdapter(): void
     {
@@ -775,6 +931,44 @@ class AsyncServiceProvider extends ServiceProvider
         $this->app->bind(
             \Illuminate\Routing\Middleware\ThrottleRequests::class,
             \Spawn\Laravel\Http\Middleware\AtomicThrottleRequests::class,
+        );
+
+        $this->adaptExactly(
+            \Illuminate\Cache\RateLimiter::class,
+            \Illuminate\Cache\RateLimiter::class,
+            \Spawn\Laravel\Cache\AtomicRateLimiter::class,
+            static fn (\Illuminate\Cache\RateLimiter $stock) => new \Spawn\Laravel\Cache\AtomicRateLimiter($stock),
+        );
+    }
+
+    /**
+     * Keep the proxies a request trusts its own, for TrustProxies and every subclass of it.
+     *
+     * The extender is added when a class is first resolved, which is when the container knows its name:
+     * extend() takes no subclasses, beforeResolving() does.
+     */
+    private function registerTrustedProxiesAdapter(): void
+    {
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication
+            || ! function_exists('Async\\request_context')) {
+            return;
+        }
+
+        $extended = [];
+
+        $this->app->beforeResolving(
+            \Illuminate\Http\Middleware\TrustProxies::class,
+            static function (string $abstract, array $parameters, $app) use (&$extended): void {
+                if (isset($extended[$abstract])) {
+                    return;
+                }
+
+                $extended[$abstract] = true;
+
+                $app->extend($abstract, static fn (object $middleware): object => $middleware instanceof \Illuminate\Http\Middleware\TrustProxies
+                    ? new \Spawn\Laravel\Http\Middleware\PerRequestTrustedProxies($middleware)
+                    : $middleware);
+            },
         );
     }
 

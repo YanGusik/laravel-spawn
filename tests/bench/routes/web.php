@@ -260,6 +260,9 @@ $router->get('/echo-request', fn (Illuminate\Http\Request $request) => response(
     'request_time_float' => $request->server('REQUEST_TIME_FLOAT'),
 ]));
 
+// OpenID Connect discovery, below the prefix that carries the shipped static mount's options.
+$router->get('/shipped/.well-known/openid-configuration', fn () => response()->json(['issuer' => 'x'])->header('X-From', 'laravel'));
+
 // What a JSON body reached: post() reads the request bag, method() the `_method` in it.
 $router->match(['POST', 'PUT'], '/echo-json', fn (Illuminate\Http\Request $request) => response()->json([
     'post' => $request->post('token'),

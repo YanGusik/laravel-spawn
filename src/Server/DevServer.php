@@ -43,10 +43,7 @@ class DevServer implements ServerInterface
         $shutdownFuture = (new Future($shutdownState))->ignore();
 
         spawn(function () use ($shutdownState) {
-            \Async\await_any_or_fail([
-                \Async\signal(\Async\Signal::SIGINT),
-                \Async\signal(\Async\Signal::SIGTERM),
-            ]);
+            ShutdownSignal::await();
             $shutdownState->complete(null);
         });
 

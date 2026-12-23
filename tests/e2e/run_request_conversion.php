@@ -59,6 +59,11 @@ file_put_contents("{$staticDir}/store/up.txt", 'uploaded');
 file_put_contents("{$staticDir}/opts/.well-known/acme.txt", 'token');
 file_put_contents("{$staticDir}/opts/data.spawn", 'data');
 file_put_contents("{$staticDir}/opts/home.html", 'home');
+// A document root under the options of the mount the package ships at "/".
+@mkdir("{$staticDir}/shipped/.well-known", 0700, true);
+file_put_contents("{$staticDir}/shipped/.env", 'APP_KEY=hunter2');
+file_put_contents("{$staticDir}/shipped/.well-known/on-disk.txt", 'hunter2');
+file_put_contents("{$staticDir}/shipped/plain.txt", 'plain');
 @symlink("{$staticDir}/store", "{$staticDir}/linked/storage");
 @symlink("{$staticDir}/store", "{$staticDir}/unlinked/storage");
 register_shutdown_function(static function () use ($certDir, $cert, $key, $staticDir): void {
@@ -66,6 +71,8 @@ register_shutdown_function(static function () use ($certDir, $cert, $key, $stati
     @unlink("{$staticDir}/store/up.txt");
     foreach (['.well-known/acme.txt', 'data.spawn', 'home.html'] as $f) { @unlink("{$staticDir}/opts/{$f}"); }
     @rmdir("{$staticDir}/opts/.well-known"); @rmdir("{$staticDir}/opts");
+    foreach (['.env', '.well-known/on-disk.txt', 'plain.txt'] as $f) { @unlink("{$staticDir}/shipped/{$f}"); }
+    @rmdir("{$staticDir}/shipped/.well-known"); @rmdir("{$staticDir}/shipped");
     foreach (['linked', 'unlinked', 'store'] as $dir) { @rmdir("{$staticDir}/{$dir}"); }
     @unlink("{$staticDir}/sub_no_etag/a.txt"); @rmdir("{$staticDir}/sub_no_etag");
     @unlink("{$staticDir}/a.txt"); @rmdir($staticDir);
@@ -96,6 +103,8 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
                 'static_handlers' => [
                     ['prefix' => '/', 'root' => $staticDir, 'on_missing' => 'next'],
                     ['prefix' => '/sub_no_etag/', 'root' => "{$staticDir}/sub_no_etag", 'etag' => false],
+                    ['prefix' => '/shipped/', 'root' => "{$staticDir}/shipped"]
+                        + (require __DIR__ . '/../../config/async.php')['server']['static_handlers'][0],
                     ['prefix' => '/static-etag/', 'root' => $staticDir],
                     ['prefix' => '/static-no-etag/', 'root' => $staticDir, 'etag' => false],
                     ['prefix' => '/linked/', 'root' => "{$staticDir}/linked", 'on_missing' => 'next'],
@@ -394,6 +403,30 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, $tlsP
 
     $seen = $headersOf('/opts/');
     $check('static: index names the directory file', is_array($seen) && str_contains($seen['status'], '200') && ($seen['content-length'] ?? null) === '4', $seen);
+
+    // The shipped mount: what is not served from disk is the application's to answer, a dotfile included.
+    $seen = $headersOf('/shipped/.well-known/openid-configuration');
+    $check(
+        'static: a /.well-known route reaches the application past the shipped mount',
+        is_array($seen) && str_contains($seen['status'], '200') && ($seen['x-from'] ?? null) === 'laravel',
+        $seen
+    );
+
+    foreach (['/.env', '/%2eenv', '/.well-known/on-disk.txt', '/.well-known/../.env'] as $dotfile) {
+        $fp = stream_socket_client("tcp://{$host}:{$port}", $en, $es, 1);
+        fwrite($fp, "GET /shipped{$dotfile} HTTP/1.1\r\nHost: {$host}:{$port}\r\nConnection: close\r\n\r\n");
+        $raw = stream_get_contents($fp);
+        fclose($fp);
+
+        $check(
+            "static: the shipped mount does not serve {$dotfile}",
+            preg_match('#^HTTP/1\.1 40[04] #', $raw) === 1 && !str_contains($raw, 'hunter2'),
+            substr($raw, 0, 300)
+        );
+    }
+
+    $seen = $headersOf('/shipped/plain.txt');
+    $check('static: the shipped mount still serves a plain file', is_array($seen) && str_contains($seen['status'], '200') && isset($seen['etag']), $seen);
 
     // storage:link: a link the application declared in filesystems.links is followed out of
     // the root; one it did not declare is not. Needs StaticHandler::setSymlinkTargets().

@@ -317,6 +317,11 @@ capture pins one request's copy for the life of the worker. The view factory is 
 templates receive it as `$__env`, `Component::$factory` caches it, `MailManager` keeps it.
 It stays shared, and its render state moves into the request instead.
 
+**A database connection a request made is per-request too.** One from a switch of the
+settings with `DB::purge()`, from `DB::connectUsing()` or from `DB::build()` throws a
+`ForeignConnectionException` in any other request. A service that keeps one belongs in
+`scoped()`; one that stays shared asks `DB::connection($name)` at each use.
+
 **Boot-time configuration does not follow on its own.** A provider calling
 `Auth::extend()` or `Session::extend()` configures the boot-time instance, and a fresh
 per-request instance starts without it. Register a seeder to carry it across:
@@ -376,10 +381,12 @@ return [
     | Database Connection Pool
     |--------------------------------------------------------------------------
     |
-    | When the async server is running, each coroutine gets its own
-    | DatabaseManager instance. The underlying PDO connections are managed
-    | by TrueAsync's built-in pool, so physical connections are reused
-    | across coroutines instead of creating a new one per request.
+    | When the async server is running, the coroutines of a worker share the
+    | configured connections, and TrueAsync's built-in pool gives each one a
+    | physical connection of its own, reused instead of opened per request.
+    | A request that rewrites a connection's settings with config() and calls
+    | DB::purge(), or makes one with DB::build() or DB::connectUsing(), has that
+    | connection to itself, closed when it ends. At boot those two are for all.
     |
     */
 
@@ -475,7 +482,9 @@ return [
         | 'on_missing' => 'next' is what makes a mount at "/" usable — a path
         | with no file behind it goes on to the kernel — and 'hide' keeps
         | public/index.php off the wire, since the front controller's source is
-        | not a response. Delete the entry to serve nothing from disk.
+        | not a response. 'dotfiles' => 'ignore' serves no dotfile and passes the
+        | request on, so the application's /.well-known routes are reached. Delete
+        | the entry to serve nothing from disk.
         |
         | Requires true_async_server 0.14.0 for the mount at "/"; on an older
         | build it is skipped with a line on stderr.
@@ -498,6 +507,7 @@ return [
                 'etag'       => true,
                 'on_missing' => 'next',
                 'hide'       => ['*.php'],
+                'dotfiles'   => 'ignore',
             ],
         ],
 
@@ -639,7 +649,7 @@ covered, including the ones that come from other packages.
 The copies live in `overrides/laravel-13/<release>/`, beside the one this package already keeps for
 Telescope, one per upstream variant of each file, and each is frozen against the checksum of the Laravel
 file it was taken from. The variants cover every Laravel 13 from the floor of the `^13.46.0` that
-`composer.json` requires to 13.48.0. A release that moves a file to a variant no copy was taken from leaves
+`composer.json` requires to 13.49.0. A release that moves a file to a variant no copy was taken from leaves
 the application on Laravel's own classes rather than on a copy that has fallen behind; the
 worker writes the reason to stderr at start-up, and `EloquentOverrides::status()` answers it at
 any time. `SPAWN_ELOQUENT_OVERRIDES=0` switches the copies off.

@@ -2,6 +2,7 @@
 
 namespace Spawn\Laravel\Tests;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Spawn\Laravel\Server\TrueAsyncServer;
 use Illuminate\Http\Request;
@@ -78,6 +79,66 @@ class ForcedHttpsTest extends TestCase
         } finally {
             Request::setTrustedProxies($proxies, $headers);
         }
+    }
+
+    /**
+     * The inner hop of a proxy that ends TLS speaks plain HTTP on port 80 and says so.
+     */
+    #[DataProvider('forwardedByATrustedProxy')]
+    public function test_a_forwarded_plain_port_does_not_reach_an_https_url(string $headers, string $url): void
+    {
+        $proxies = Request::getTrustedProxies();
+        $trusted = Request::getTrustedHeaderSet();
+
+        // One of the two families at a time: Symfony refuses a request where they disagree.
+        Request::setTrustedProxies(['127.0.0.1'], str_contains($headers, 'X-Forwarded')
+            ? Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_HOST
+                | Request::HEADER_X_FORWARDED_PROTO | Request::HEADER_X_FORWARDED_PORT
+            : Request::HEADER_FORWARDED);
+
+        try {
+            $request = $this->convert("GET /x HTTP/1.1\r\nHost: example.com\r\n{$headers}\r\n\r\n", ['https' => true]);
+
+            $this->assertTrue($request->isSecure());
+            $this->assertSame($url, $request->url());
+        } finally {
+            Request::setTrustedProxies($proxies, $trusted);
+        }
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function forwardedByATrustedProxy(): array
+    {
+        $plain = 'https://example.com/x';
+
+        return [
+            'port 80'                       => ["X-Forwarded-Proto: http\r\nX-Forwarded-Port: 80", $plain],
+            'port 80 of two hops'           => ['X-Forwarded-Port: 80, 80', $plain],
+            'port 80 in the forwarded host' => ['X-Forwarded-Host: example.com:80', $plain],
+            'port 443'                      => ['X-Forwarded-Port: 443', $plain],
+            'an external port'              => ['X-Forwarded-Port: 8443', 'https://example.com:8443/x'],
+            'an external port in the host'  => ['X-Forwarded-Host: example.com:8443', 'https://example.com:8443/x'],
+            'a port that starts with 80'    => ['X-Forwarded-Host: example.com:8080', 'https://example.com:8080/x'],
+            'Forwarded: proto'              => ['Forwarded: for=192.0.2.1;proto=http', $plain],
+            'Forwarded: quoted proto'       => ['Forwarded: for="[2001:db8::1]:4711";Proto="http";host=example.com', $plain],
+            'Forwarded: port 80'            => ['Forwarded: proto=http;host="example.com:80"', $plain],
+            'Forwarded: an external port'   => ['Forwarded: proto=http;host="example.com:8443"', 'https://example.com:8443/x'],
+            'Forwarded: two hops'           => ['Forwarded: for=192.0.2.1;proto=http, for=10.0.0.1;proto=http', $plain],
+        ];
+    }
+
+    /** Without the option the headers are the proxy's word, as it sent them. */
+    public function test_without_the_option_the_forwarded_headers_are_left_alone(): void
+    {
+        $request = $this->convert(
+            "GET /x HTTP/1.1\r\nHost: example.com\r\nX-Forwarded-Port: 80\r\nForwarded: proto=http;host=\"example.com:80\"\r\n\r\n",
+            [],
+        );
+
+        $this->assertSame('80', $request->headers->get('X-Forwarded-Port'));
+        $this->assertSame('proto=http;host="example.com:80"', $request->headers->get('Forwarded'));
     }
 
     private function convert(string $raw, array $options): Request

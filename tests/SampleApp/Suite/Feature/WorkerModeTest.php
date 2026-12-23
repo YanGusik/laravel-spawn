@@ -24,6 +24,13 @@ class WorkerModeTest extends TestCase
         $this->assertTrue($this->app->runningInConsole());
     }
 
+    public function test_the_language_of_dates_a_request_chose_ends_with_it(): void
+    {
+        $this->get('/settings/change');
+
+        $this->get('/month')->assertSee('March');
+    }
+
     public function test_configuration_and_locale_written_by_a_request_end_with_it(): void
     {
         $this->get('/settings/change')->assertSee('left by a request');

@@ -16,6 +16,7 @@
 
 use Async\ThreadChannel;
 use Bench\Grpc\EchoHandler;
+use Bench\Grpc\FailingHandler;
 use Spawn\Laravel\Server\TrueAsyncServer;
 
 use function Async\spawn;
@@ -57,6 +58,8 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, &$exi
                 'workers'   => 1,
                 'grpc_handlers' => [
                     '/test.Echo/Echo' => [EchoHandler::class, 'echo'],
+                    '/test.Echo/Fail' => [FailingHandler::class, 'fail'],
+                    '/test.Echo/FailInDebug' => [FailingHandler::class, 'failInDebug'],
                 ],
             ];
 
@@ -75,8 +78,8 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, &$exi
     }
 
     $pass = 0; $fail = 0;
-    $check = static function (string $name, bool $ok) use (&$pass, &$fail): void {
-        echo ($ok ? 'PASS' : 'FAIL') . " — {$name}\n";
+    $check = static function (string $name, bool $ok, mixed $seen = null) use (&$pass, &$fail): void {
+        echo ($ok ? 'PASS' : 'FAIL') . " — {$name}" . ($ok || $seen === null ? '' : ' (seen: ' . json_encode($seen) . ')') . "\n";
         $ok ? $pass++ : $fail++;
     };
 
@@ -154,7 +157,36 @@ $main = spawn(static function () use ($autoload, $bootstrap, $host, $port, &$exi
     curl_close($ch);
     $check('grpc: unmapped path reports UNIMPLEMENTED (12)', $unimplemented !== false && str_contains($unimplemented, 'grpc-status: 12'));
 
-    // 4. The worker must still serve ordinary buffered routes after streaming.
+    // 4. A handler that throws: the message is the application's own, so the client gets it only with
+    // app.debug, and percent-encoded, since a trailer holds printable ASCII (gRPC over HTTP/2, Responses).
+    $callFailing = static function (string $method) use ($host, $port, $frame): string {
+        $ch = curl_init("http://{$host}:{$port}/test.Echo/{$method}");
+        curl_setopt_array($ch, [
+            CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE,
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $frame,
+            CURLOPT_HTTPHEADER => ['content-type: application/grpc', 'te: trailers'],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HEADER => true,
+            CURLOPT_TIMEOUT => 5,
+        ]);
+
+        return (string) curl_exec($ch);
+    };
+
+    $failed = $callFailing('Fail');
+    $check('grpc: a failed handler reports INTERNAL (13)', str_contains($failed, 'grpc-status: 13'), $failed);
+    $check('grpc: and not what went wrong', str_contains($failed, "grpc-message: Internal Server Error\r\n")
+        && !str_contains($failed, 'hunter2'), $failed);
+
+    $failed = $callFailing('FailInDebug');
+    $check(
+        'grpc: with app.debug the message arrives percent-encoded',
+        str_contains($failed, "grpc-message: 100%25 wrong%0Asecond line %C3%A9\r\n"),
+        $failed
+    );
+
+    // 5. The worker must still serve ordinary buffered routes after streaming.
     $ping = $get('/ping');
     $check('resilience: ordinary route still works after streaming', str_contains($ping, 'pong'));
 

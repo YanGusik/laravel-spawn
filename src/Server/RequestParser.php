@@ -42,10 +42,7 @@ class RequestParser
             'REMOTE_ADDR'     => $remoteAddr,
         ];
 
-        foreach ($headers as $name => $value) {
-            $key = 'HTTP_' . strtoupper(str_replace('-', '_', $name));
-            $server[$key] = $value;
-        }
+        $server = array_replace($server, HeaderVariables::from($headers));
 
         if (isset($lower['content-type'])) {
             $server['CONTENT_TYPE'] = $lower['content-type'];

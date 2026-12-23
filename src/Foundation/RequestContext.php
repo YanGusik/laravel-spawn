@@ -2,10 +2,12 @@
 
 namespace Spawn\Laravel\Foundation;
 
+use Async\AsyncException;
 use Async\Context;
 
 use function Async\current_context;
 use function Async\request_context;
+use function Async\root_context;
 
 /**
  * The context that per-request state belongs to, for every adapter in this package.
@@ -62,6 +64,22 @@ final class RequestContext
     public static function inRequest(): bool
     {
         return request_context() !== null || self::marked() !== null;
+    }
+
+    /**
+     * Whether a context is the worker's root one, which every request inherits from.
+     *
+     * The root context goes with the main scope, and the runtime throws when asked for it after
+     * that. What still runs then is the cleanup of a coroutine that outlived the main one: its
+     * context is its own, and a log line or a config read there must not become a fatal error.
+     */
+    public static function isRoot(Context $context): bool
+    {
+        try {
+            return $context === root_context();
+        } catch (AsyncException) {
+            return false;
+        }
     }
 
     private static function marked(): ?Context

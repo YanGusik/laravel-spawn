@@ -17,7 +17,8 @@ foreach (['SERVICES', 'PACKAGES', 'CONFIG', 'ROUTES', 'EVENTS'] as $manifest) {
 }
 
 return AsyncApplication::configure(basePath: dirname(__DIR__))
-    ->withProviders([AsyncServiceProvider::class, AppServiceProvider::class])
+    // Carbon's is discovered in a real application; this one has no vendor directory to discover it in.
+    ->withProviders([\Carbon\Laravel\ServiceProvider::class, AsyncServiceProvider::class, AppServiceProvider::class])
     ->withRouting(web: __DIR__.'/../routes/web.php')
     ->withMiddleware(fn (Middleware $middleware) => $middleware->redirectGuestsTo('/login'))
     ->withExceptions()

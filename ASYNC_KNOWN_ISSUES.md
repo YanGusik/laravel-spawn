@@ -220,7 +220,7 @@ visibly; where none is named, nothing will notice the change but a reader.
    the application has: a copy is never put over a variant it was not taken from, because the
    variant can carry a method the copy would take away (`Relation::clone()`, 13.38.0). The
    variants copied cover every Laravel 13 from 13.46.0, the floor `composer.json` requires
-   (`^13.46.0`, below which composer refuses every 13 for a security advisory), to 13.48.0: a
+   (`^13.46.0`, below which composer refuses every 13 for a security advisory), to 13.49.0: a
    newer 13 installs, and one that moves a copied file is reported at start-up rather than
    refused by composer. The churn is real rather than
    theoretical: `Relation` gained `withConstraints()` and a second flag between 13.2.0 and
@@ -287,9 +287,9 @@ visibly; where none is named, nothing will notice the change but a reader.
    `MailPool` leaves that creator in place and prints no warning.
    The `sendmail` driver keeps its own single connection whatever the pool does: in `-bs` mode
    `SendmailTransport` drives an `SmtpTransport` of its own over a pipe
-   (`SendmailTransport.php:64-68`), and `createSendmailTransport()` builds it. And a `Mailer` a
-   provider captured in a property during boot keeps the transport it was built with, since
-   `forgetMailers()` reaches the manager's own memo and nothing else.
+   (`SendmailTransport.php:64-68`), and `createSendmailTransport()` builds it. And a mailer a
+   provider made with `Mail::build()` keeps the transport it was built with, since the manager
+   has no record of it; so does one a provider gave a transport with `setSymfonyTransport()`.
 
 16. **What a pooled mailer changes besides the number of connections.** `max` counts
    connections per SMTP mailer rather than per worker, because `failover` and `roundrobin`
@@ -328,6 +328,68 @@ visibly; where none is named, nothing will notice the change but a reader.
    `whenRequestLifecycleIsLongerThan()` handlers go missing. The rest of the kernel is worker-wide
    configuration: `pushMiddleware()`, `appendMiddlewareToGroup()` and the like called during a
    request change it for every later request of the worker.
+
+19. **`DB::getPdo()->lastInsertId()` answers false outside a transaction.** The pool takes the physical
+   connection back as soon as the insert's statement is gone, and the id stays on that connection.
+   `insertGetId()` and `Model::create()` read it in time. For a raw `DB::insert()` on MySQL, MariaDB or
+   SQLite ask `DB::connection()->getLastInsertId()`, or run both calls in one `DB::transaction()`.
+   Holding the statement for a later question would hold a pooled connection for the rest of the request.
+
+20. **A switch to a tenant's database costs that request a connection of its own.** `config()` on a
+   connection's settings and `DB::purge()` inside a request give the request a connection made from them
+   (`AsyncDatabaseManager`), opened on first use and closed at its end, as under php-fpm; it does not come from
+   the worker's pool. With few tenants a connection name per tenant in `config/database.php` keeps a pool for
+   each. `DB::build()`, `DB::connectUsing()` and `DB::extend()` inside a request are that request's in the same
+   way; called in a provider's `boot()` they are the worker's, and their connections go behind the pool.
+   - **The connection answers its own request only.** A singleton first built inside a request that keeps such a
+     connection in a property gets a `ForeignConnectionException` in the next one, and one that asks for the name
+     `DB::connectUsing()` gave gets "not configured". Register that service with `scoped()`, have it ask
+     `DB::connection($name)` at each use, or register the connection in `config/database.php` or at boot.
+     Laravel's own cache store, queue, batch repository and password broker follow the request by themselves.
+     A coroutine in a scope of its own (`new Async\Scope`) is not the request either.
+   - **An application's own subclass of `DatabaseStore` or `DatabaseQueue`** behind `Cache::extend()` or
+     `Queue::addConnector()` does not. The manager keeps the object for the worker, so the first request to use
+     it decides its connection, and if that one is a tenant's, every other request gets the exception. `scoped()`
+     does not help, because the manager holds the object. Either configure the store or queue with a connection
+     no request switches, or let the subclass ask for its connection at each use:
+
+     ```php
+     class TenantStore extends \Illuminate\Cache\DatabaseStore
+     {
+         protected $connection { get => DB::connection('tenant'); set {} }   // ::$lockConnection too, if you set it
+     }
+
+     class TenantQueue extends \Illuminate\Queue\DatabaseQueue
+     {
+         protected $database { get => DB::connection('tenant'); set {} }
+     }
+     ```
+   - **An object taken before the switch stays on the worker's database.** In Laravel it reconnects to the new
+     settings, because one object serves the name; here other requests use it. Ask for the connection by name
+     after the switch.
+   - **`DB::disconnect()` does not switch.** After `config()` changed the settings of a name the request has already
+     used, Laravel reads them again on the next query once the link is dropped; here the connection comes back from
+     the settings it was made with, so it stays on the previous database. `$connection->reconnect()` on the object
+     does the same. Use `DB::purge($name)` or `DB::reconnect($name)`, which read the settings again.
+
+21. **A service with no connection configured belongs to the default connection of its first use.** The `database`
+   cache store, queue, batch repository and password tokens with `'connection' => null` stay on the default connection of boot when a
+   provider used them there, and follow the default of each request when none did. Laravel has the same rule per
+   process. Name the connection in the configuration when it matters, a central queue above all.
+
+22. **spatie/laravel-multitenancy: two parts still mix tenants.** Its database switch is a request's own (issue 20).
+   - `PrefixCacheTask` sets the tenant's prefix on the cache store itself with `setPrefix()`, and the store is one
+     for the worker: overlapping requests read and write under each other's prefix. Put the tenant into the key,
+     or give each tenant's cache a database of its own instead of a prefix.
+   - Its queue listeners keep the tenant that was current before a job in a static stack. Jobs run inside requests,
+     by `dispatchSync()` or the `sync` connection, push and pop it together, and a request can go on with another
+     request's tenant. Send the jobs to a queue worker.
+
+23. **The `failover` cache store and queue swallow the cancellation of a request.** Laravel's `FailoverStore` and
+   `FailoverQueue` catch every `Throwable` and try the next store or connection. A client that hangs up cancels its
+   request where it waits; when that is inside a failover store, the cancellation counts as a failure of the store,
+   and the request runs on to its end with the answer of the next one. Work that must not go on after an abort
+   does not belong behind a failover store.
 
 ---
 

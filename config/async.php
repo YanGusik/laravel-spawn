@@ -58,8 +58,9 @@ return [
     | against `throttle:5,1` is admitted in full rather than five at a time.
     | With this on, the middleware charges first and decides on what `hit()`
     | returns, which leaves no window; the rejected request pays for its
-    | attempt, and nothing else about the response changes. Turn it off to run
-    | Laravel's own middleware.
+    | attempt, and nothing else about the response changes. The same goes for
+    | `RateLimiter::attempt()`, which charges before it runs the callback.
+    | Turn it off to run Laravel's own middleware and limiter.
     |
     */
 
@@ -70,10 +71,12 @@ return [
     | Database Connection Pool
     |--------------------------------------------------------------------------
     |
-    | When the async server is running, each coroutine gets its own
-    | DatabaseManager instance. The underlying PDO connections are managed
-    | by TrueAsync's built-in pool, so physical connections are reused
-    | across coroutines instead of creating a new one per request.
+    | When the async server is running, the coroutines of a worker share the
+    | configured connections, and TrueAsync's built-in pool gives each one a
+    | physical connection of its own, reused instead of opened per request.
+    | A request that rewrites a connection's settings with config() and calls
+    | DB::purge(), or makes one with DB::build() or DB::connectUsing(), has that
+    | connection to itself, closed when it ends. At boot those two are for all.
     |
     */
 
@@ -328,7 +331,9 @@ return [
         | 'on_missing' => 'next' is what makes a mount at "/" usable — a path
         | with no file behind it goes on to the kernel — and 'hide' keeps
         | public/index.php off the wire, since the front controller's source is
-        | not a response. Delete the entry to serve nothing from disk.
+        | not a response. 'dotfiles' => 'ignore' serves no dotfile and passes the
+        | request on, so the application's /.well-known routes are reached. Delete
+        | the entry to serve nothing from disk.
         |
         | Requires true_async_server 0.14.0 for the mount at "/"; on an older
         | build it is skipped with a line on stderr.
@@ -350,7 +355,7 @@ return [
         |                      (sent over the server's own; Content-Length and the
         |                      other framing headers are refused)
         |   'mime_types'    => ['wasm' => 'application/wasm']
-        | Serving /.well-known (ACME) needs 'dotfiles' => 'allow', which also
+        | Serving /.well-known files from disk (ACME) needs 'allow', which also
         | serves every other dotfile under the root: hide the ones you keep there,
         | such as '.htaccess'.
         |
@@ -377,6 +382,7 @@ return [
                 'etag'       => true,
                 'on_missing' => 'next',
                 'hide'       => ['*.php'],
+                'dotfiles'   => 'ignore',
             ],
         ],
 

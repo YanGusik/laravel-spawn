@@ -7,8 +7,6 @@ use Inertia\ResponseFactory;
 use Inertia\ScrollProp;
 use Spawn\Laravel\Foundation\RequestContext;
 
-use function Async\root_context;
-
 /**
  * Coroutine-safe Inertia ResponseFactory.
  *
@@ -119,7 +117,7 @@ class AsyncResponseFactory extends ResponseFactory
 
         $context = RequestContext::current();
 
-        if ($context === root_context()) {
+        if (RequestContext::isRoot($context)) {
             return $this->outsideState ??= $this->newState();
         }
 

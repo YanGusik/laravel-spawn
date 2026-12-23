@@ -23,15 +23,23 @@ In async mode, multiple HTTP requests execute concurrently inside a single PHP w
 | **Session** | `ScopedService::SESSION` + `ScopedService::SESSION_STORE` + `ScopedServiceProxy` | Session data, including the store the session guard authenticates from |
 | **Cookie** | `ScopedService::COOKIE` | Queued cookies |
 | **View / Blade** | [`AsyncViewFactory`](src/View/AsyncViewFactory.php) — one factory, per-request render state | `View::share()` data and the whole render state: `@section`, `@push`, components, slots, fragments, loops, `@once` |
+| **Blade compiler** | [`AsyncBladeCompiler`](src/View/AsyncBladeCompiler.php) — one compiler, per-coroutine compile state | The template being compiled, its raw blocks, footers and open components, and the echo format. Directives, component aliases and precompilers stay worker-wide |
+| **View namespaces** | [`AsyncViewFinder`](src/View/AsyncViewFinder.php) | `View::replaceNamespace()`, which a markdown mail and an error page call to render, per coroutine and per request. `View::addNamespace()` stays worker-wide |
 | **Routing** | [`AsyncRouter`](src/Routing/AsyncRouter.php) | Current route and request; `respondWithRoute()` runs a copy of the named route for the request being served |
 | **Database** | [`CoroutineTransactions`](src/Database/CoroutineTransactions.php) | Transaction depth counter |
+| **Database connections** | [`AsyncDatabaseManager`](src/Database/AsyncDatabaseManager.php) | A connection whose settings the request changed, and what it registers with `DB::connectUsing()`, `DB::build()` and `DB::extend()`. Registered at boot, they are the worker's and pooled |
+| **Database cache store, queue and job batches** | [`ServiceConnections`](src/Database/ServiceConnections.php) in [`AsyncDatabaseStore`](src/Cache/AsyncDatabaseStore.php), [`AsyncDatabaseQueue`](src/Queue/AsyncDatabaseQueue.php), [`AsyncDatabaseBatchRepository`](src/Bus/AsyncDatabaseBatchRepository.php) — one object each | The connection behind them: what its name stands for in the request |
+| **Password broker** | per request (in `AsyncServiceProvider`) | The connection of its tokens, and the request's user provider |
 | **Translation** | [`AsyncTranslator`](src/Translation/AsyncTranslator.php) | Active locale and fallback (shared `$loaded` cache); the switch that turns `handleMissingKeysUsing()` off inside `has()` and the callback, per coroutine |
+| **Carbon** | [`AsyncCarbonTranslator`](src/Translation/AsyncCarbonTranslator.php) as Carbon's default translator | The locale of dates and intervals, which `App::setLocale()` sets through Carbon's own service provider. `Carbon::setTestNow()` and the rest of Carbon's settings stay process-wide |
+| **Notifications** | [`AsyncChannelManager`](src/Notifications/AsyncChannelManager.php) | `Notification::locale()`, per request until a send uses it, and the locale of a send in progress. The channels stay worker-wide |
 | **Config** | [`AsyncConfig`](src/Config/AsyncConfig.php) | `config()->set()` overlay per coroutine |
 | **Events** | [`AsyncDispatcher`](src/Events/AsyncDispatcher.php) | `defer()` state (deferring flag, deferred queue) |
 | **Facades** | [`ScopedServiceProxy`](src/Foundation/ScopedServiceProxy.php) in the facade cache | Every per-request alias, including the ones a proxy cannot be returned for (`redirect`, `cookie`) |
 | **URL** | `scopedSingleton` (in `AsyncServiceProvider`), cloned from the boot-time generator | The generator's request, cached root and scheme; the response factory's redirector |
 | **Vite** | `scopedSingleton` (in `AsyncServiceProvider`) | CSP nonce and preloaded assets |
 | **Terminating callbacks** | `AsyncApplication::terminating()` | The callbacks a request registers, run at its end and dropped with it |
+| **Trusted proxies** | [`PerRequestTrustedProxies`](src/Http/Middleware/PerRequestTrustedProxies.php) around `TrustProxies` and its subclasses | The proxies `TrustProxies` trusted for the request, `*` and `REMOTE_ADDR` included. The set of trusted headers stays worker-wide |
 | **HTTP Client** | [`AsyncHttpFactory`](src/Http/Client/AsyncHttpFactory.php) — one factory, per-request stub state | `Http::fake()`, recorded requests, response sequences, `preventStrayRequests()`. Global middleware and options stay worker-wide |
 | **Process** | [`AsyncProcessFactory`](src/Process/AsyncProcessFactory.php) — one factory, per-request fake state | `Process::fake()`, recorded processes, `preventStrayProcesses()`. Macros stay worker-wide |
 | **Log** | [`AsyncLogManager`](src/Log/AsyncLogManager.php) building [`AsyncLogger`](src/Log/AsyncLogger.php) channels | `Log::withContext()` tags, per request. Channels stay memoised, and `Log::shareContext()` stays process-wide |
@@ -63,7 +71,7 @@ and stay one per worker.
 Nothing in these keeps state a request writes, so one worker serving many requests changes
 nothing about them:
 
-Queue, Validation, Filesystem, Notifications, Encryption, Hashing, Pagination, Sanctum,
+Queue except its `database` driver, Validation, Filesystem, Encryption, Hashing, Pagination, Sanctum,
 Passport, Scout, Cashier, Horizon.
 
 ## Shared per worker — one object, and no per-request reset
@@ -92,11 +100,16 @@ raising it and is atomic in itself, so one call replaces the pair. The rejected 
 for its attempt, which upstream does not charge it; the decay window is not extended by that,
 and the headers are identical. Turn it off with `async.atomic_throttle => false`.
 
-Two windows are left, both narrower and neither closed. A limit declared with an
-`afterCallback` is charged after the response, so its pre-check is all there is. And
-`ThrottleRequestsWithRedis`, which an application wires up by hand, throws away the verdict
-its own atomic script returns (`ThrottleRequestsWithRedis.php:99,120`) and re-asks in a second
-call — read from the source, not measured here.
+[`AtomicRateLimiter`](src/Cache/AtomicRateLimiter.php) does the same for `RateLimiter::attempt()`,
+under the same option: it charges before it runs the callback, and gives the attempt back when
+the callback throws.
+
+What is left is not closed. `RateLimiter::tooManyAttempts()` and `hit()` called by hand are two
+calls still: `attempt()`, or a decision on what `hit()` returns, has no window. A limit
+declared with an `afterCallback` is charged after the response, so its pre-check is all there
+is. And `ThrottleRequestsWithRedis`, which an application wires up by hand, throws away the
+verdict its own atomic script returns (`ThrottleRequestsWithRedis.php:99,120`) and re-asks in a
+second call — read from the source, not measured here.
 
 ---
 
@@ -128,7 +141,7 @@ $user->update(['name' => '...']);  // ✅
 // Dependency injection — resolved per request for scoped services
 public function __construct(Request $request) { ... }  // ✅
 
-// Middleware setting locale — AsyncTranslator handles this
+// Middleware setting locale — AsyncTranslator and AsyncCarbonTranslator handle this
 App::setLocale($user->locale);   // ✅
 
 // View::share() in middleware — AsyncViewFactory handles this
@@ -140,10 +153,10 @@ Inertia::share('auth', fn() => ['user' => auth()->user()]);  // ✅
 // config()->set() in middleware — AsyncConfig handles this
 config(['app.locale' => 'ru']);  // ✅
 
-// Queue dispatch — stateless
+// Queue dispatch — stateless; the database driver follows the request's connection
 dispatch(new ProcessOrder($order));  // ✅
 
-// Cache operations — stateless backends
+// Cache operations — stateless backends; the database store follows the request's connection
 Cache::put('key', 'value', 60);  // ✅
 Cache::get('key');                // ✅
 ```
@@ -170,16 +183,24 @@ $price = Number::format(1234.5);  // Other request may change locale before this
 // ✅ Pass locale as parameter
 $price = Number::format(1234.5, locale: 'de');
 
-// ❌ once() on a singleton with per-request data
-class AuthService  // registered as singleton
-{
-    public function currentUser()
-    {
-        return once(fn() => auth()->user());  // Caches first request's user for ALL requests
-    }
-}
-// ✅ Don't use once() with per-request data on singletons
-// ✅ Use once() on per-request objects (models, controllers) — that's safe
+// ❌ Number::withLocale() / withCurrency() around I/O — sets the same static for the length of the callback
+Number::withLocale('de', fn () => Number::format($order->load('lines')->total));  // Any request may format in German meanwhile,
+// and when two such callbacks overlap, the one that ends last puts the other's locale back, and it stays for the worker's life
+// ✅ Load first, then format with the locale as a parameter
+$total = $order->load('lines')->total;
+$price = Number::format($total, locale: 'de');
+
+// ❌ Carbon::setTestNow(), Carbon::withTestNow(), travelTo() while serving — the clock of the whole process
+Carbon::withTestNow($day, fn () => $report->build());  // Every request reads that date meanwhile, and when two callbacks
+// overlap, the one that ends last puts the other's date back: the worker's clock stands still until it is restarted
+// ✅ Pass the date
+$report->build($day);
+
+// ❌ Once::flush() or Once::disable() in a request
+Once::flush();    // Requests already running go back to Laravel's shared once() cache: one reads another's values
+Once::disable();  // once() stops remembering for every request of the worker until Once::enable()
+// ✅ once() itself is safe, on a shared service too: AsyncOnce keeps its values per request
+// ✅ Call the closure without once() where a fresh value is needed
 
 // ❌ Storing request state in a singleton property
 class Analytics  // registered as singleton
@@ -206,7 +227,7 @@ $request->headers->get('custom-header');
 
 2. **Don't store per-request data in singletons.** Use scoped bindings (`$app->scoped()`) or pass data through method arguments.
 
-3. **Don't use `once()` on singletons** with per-request data. `once()` is safe on per-request objects (Eloquent models, controllers).
+3. **Don't call `Once::flush()` or `Once::disable()` in a request.** Both are statics of Laravel's class, one per worker, and no adapter can intercept them. `once()` itself keeps its values per request, on singletons too.
 
 4. **Don't use superglobals** (`$_GET`, `$_POST`, `$_SERVER`, `$_SESSION`). Use Laravel's `Request` object.
 

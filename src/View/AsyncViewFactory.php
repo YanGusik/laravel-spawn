@@ -9,8 +9,6 @@ use Illuminate\View\Factory;
 use Illuminate\View\ViewFinderInterface;
 use Spawn\Laravel\Foundation\RequestContext;
 
-use function Async\root_context;
-
 /**
  * A view factory whose render state belongs to the request instead of the worker.
  *
@@ -73,16 +71,16 @@ class AsyncViewFactory extends Factory
     private BladeRenderState $processState;
 
     /**
-     * The context the last render state came from, held so that its object handle cannot
-     * be handed to another context, and the state that belongs to it.
+     * The render state of each context asked for so far.
+     *
+     * @var \WeakMap<\Async\Context, BladeRenderState>
      */
-    private ?\Async\Context $memoContext = null;
-
-    private ?BladeRenderState $memoState = null;
+    private readonly \WeakMap $memo;
 
     public function __construct(EngineResolver $engines, ViewFinderInterface $finder, Dispatcher $events)
     {
         $this->processState = new BladeRenderState();
+        $this->memo         = new \WeakMap();
 
         parent::__construct($engines, $finder, $events);
 
@@ -94,6 +92,10 @@ class AsyncViewFactory extends Factory
     public function bootCompleted(): void
     {
         $this->async = true;
+
+        if ($this->finder instanceof AsyncViewFinder) {
+            $this->finder->bootCompleted();
+        }
     }
 
     /**
@@ -310,15 +312,15 @@ class AsyncViewFactory extends Factory
      * The render state of the request being served, or the process-wide one.
      *
      * Every read and write of the sixteen moved properties arrives here, which a
-     * `@foreach` does on every iteration, so the answer for the last context is kept.
+     * `@foreach` does on every iteration, so the answer for each context is kept.
      * At 500 rows a page the lookup cost 225 of the 785 microseconds a render took, and
      * 98 of 668 with the answer kept: 15 per cent off the render
      * (tests/bench/bench_render.php, release build, median of eleven runs).
      *
-     * Keeping the context object is what makes comparing it by identity safe. PHP hands
-     * a freed object's handle to the next one, so a context released between requests
-     * could otherwise come back as the same `===` and answer request B with the state of
-     * request A; a context this factory still holds is never freed.
+     * Kept weakly, because a context holds the request and its uploaded files: an idle worker
+     * would keep those of the last page it rendered. And kept by the object, not by its handle:
+     * PHP hands a freed object's handle to the next one, and the entry of a freed context is
+     * gone by then, so request B is never answered with the state of request A.
      */
     private function renderState(): BladeRenderState
     {
@@ -328,11 +330,13 @@ class AsyncViewFactory extends Factory
 
         $context = RequestContext::current();
 
-        if ($context === $this->memoContext) {
-            return $this->memoState;
+        $known = $this->memo[$context] ?? null;
+
+        if ($known !== null) {
+            return $known;
         }
 
-        if ($context === root_context()) {
+        if (RequestContext::isRoot($context)) {
             return $this->processState;
         }
 
@@ -344,9 +348,6 @@ class AsyncViewFactory extends Factory
             $context->set(self::RENDER_STATE_KEY, $state);
         }
 
-        $this->memoContext = $context;
-        $this->memoState   = $state;
-
-        return $state;
+        return $this->memo[$context] = $state;
     }
 }

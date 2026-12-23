@@ -7,7 +7,6 @@ use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Foundation\Application;
 
 use function Async\coroutine_context;
-use function Async\root_context;
 
 class AsyncApplication extends Application
 {
@@ -137,11 +136,55 @@ class AsyncApplication extends Application
     /** What 'request' answers outside any request once the container holds none. */
     private ?\Illuminate\Http\Request $fallbackRequest = null;
 
+    /**
+     * The classes being built, which decide the contextual bindings, and the parameters each make() was given.
+     *
+     * Laravel pushes to these before it builds an object and pops when it is done. A constructor or a factory that
+     * suspends in between would leave its entries on top for the next request's build, and take that request's off
+     * when it goes on: an object built with another request's parameters. In async mode each coroutine has its own;
+     * a coroutine started inside a build starts with none.
+     *
+     * An assignment writes the property itself, which async mode does not read: see flush().
+     *
+     * @var array<int, string|int>
+     */
+    protected $buildStack = [] {
+        &get {
+            if (! $this->asyncMode) {
+                return $this->buildStack;
+            }
+
+            $context = coroutine_context();
+            $stacks = $this->buildStacks[$context] ??= new BuildStacks();
+
+            return $stacks->classes;
+        }
+    }
+
+    /** @var array<int, array<array-key, mixed>> */
+    protected $with = [] {
+        &get {
+            if (! $this->asyncMode) {
+                return $this->with;
+            }
+
+            $context = coroutine_context();
+            $stacks = $this->buildStacks[$context] ??= new BuildStacks();
+
+            return $stacks->parameters;
+        }
+    }
+
+    /** @var \WeakMap<\Async\Context, BuildStacks> by the coroutine's own context */
+    private \WeakMap $buildStacks;
+
     /** facadeKeysOf() per alias; emptied by alias(). @var array<string, list<string>> */
     private array $facadeKeys = [];
 
     public function __construct($basePath = null)
     {
+        $this->buildStacks = new \WeakMap();
+
         parent::__construct($basePath);
 
         foreach (ScopedService::cases() as $case) {
@@ -152,6 +195,21 @@ class AsyncApplication extends Application
     public function isAsyncModeEnabled(): bool
     {
         return $this->asyncMode;
+    }
+
+    /**
+     * The context of the request being served, or null outside one: in the worker's own code, in a test between its
+     * requests, and before async mode.
+     */
+    public function servedRequest(): ?\Async\Context
+    {
+        if (! $this->asyncMode || $this->betweenRequests) {
+            return null;
+        }
+
+        $context = RequestContext::current();
+
+        return RequestContext::isRoot($context) ? null : $context;
     }
 
     /**
@@ -254,6 +312,15 @@ class AsyncApplication extends Application
     public function scopedSingleton(string $abstract, Closure $factory): void
     {
         $this->scopedBindings[$this->getAlias($abstract)] = $factory;
+        $this->markPerRequest($abstract);
+    }
+
+    /**
+     * Declare a service per-request and leave its binding as it is, as async.scoped_services does: in async mode
+     * each request builds its own from that binding, and outside it nothing changes.
+     */
+    public function perRequest(string $abstract): void
+    {
         $this->markPerRequest($abstract);
     }
 
@@ -410,7 +477,7 @@ class AsyncApplication extends Application
             $this->dropByTest($alias);
         }
 
-        if ($this->betweenRequests || $context === root_context()) {
+        if ($this->betweenRequests || RequestContext::isRoot($context)) {
             $this->replacedInstances[$alias] = true;
 
             if ($this->betweenRequests) {
@@ -463,7 +530,7 @@ class AsyncApplication extends Application
      */
     private function replaceRequest($abstract, $instance, \Async\Context $context): mixed
     {
-        if ($context === root_context()) {
+        if (RequestContext::isRoot($context)) {
             return parent::instance($abstract, $instance);
         }
 
@@ -545,7 +612,7 @@ class AsyncApplication extends Application
 
         if ($this->asyncMode && $this->betweenRequests && $alias !== 'request') {
             $this->dropByTest($alias);
-        } elseif ($this->asyncMode && RequestContext::current() !== root_context()) {
+        } elseif ($this->asyncMode && ! RequestContext::isRoot(RequestContext::current())) {
             // The server's request is the answer for the rest of the request.
             if ($alias === 'request') {
                 return;
@@ -781,6 +848,7 @@ class AsyncApplication extends Application
     {
         parent::flush();
 
+        $this->buildStacks = new \WeakMap();
         $this->syncScopedInstances = [];
         $this->facadeKeys = [];
     }
@@ -889,7 +957,7 @@ class AsyncApplication extends Application
         // Except at the root, where find() would reach it from every request that ever
         // follows — the sharing this whole mechanism exists to prevent. A resolve from
         // there gets its object and nobody inherits it.
-        if ($ctx !== root_context()) {
+        if (! RequestContext::isRoot($ctx)) {
             $ctx->set($ctxKey, $instance);
         }
 
@@ -1051,7 +1119,7 @@ class AsyncApplication extends Application
 
         $context = RequestContext::current();
 
-        if ($context === root_context()) {
+        if (RequestContext::isRoot($context)) {
             return null;
         }
 

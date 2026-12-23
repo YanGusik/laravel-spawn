@@ -379,7 +379,21 @@ PHP,
 
 // --- HasTimestamps: the withoutTimestampsOn() classes move into the coroutine ---------------
 
-$hasTimestamps = rewrite(file_get_contents($eloquent.'/Concerns/HasTimestamps.php'), [
+$hasTimestampsSource = file_get_contents($eloquent.'/Concerns/HasTimestamps.php');
+
+// Laravel 13.49.0 answers early when the static is empty. The window never writes the static,
+// so a copy that kept this line would answer "not ignored" inside every withoutTimestamps().
+$emptyListAnswer = <<<'PHP'
+        if (static::$ignoreTimestampsOn === []) {
+            return false;
+        }
+
+
+PHP;
+$answersEmptyListEarly = str_contains($hasTimestampsSource, $emptyListAnswer);
+
+$hasTimestamps = rewrite($hasTimestampsSource, [
+    ...($answersEmptyListEarly ? [[$emptyListAnswer, '']] : []),
     [
         'use Illuminate\Support\Facades\Date;',
         "use Illuminate\Support\Facades\Date;\nuse Spawn\\Laravel\\Database\\Eloquent\\IgnoredClassesWindow;",
@@ -412,7 +426,7 @@ PHP,
         ],
         'return IgnoredClassesWindow::ignores(IgnoredClassesWindow::TIMESTAMPS, $class, static::$ignoreTimestampsOn);',
     ],
-], 'HasTimestamps', ['ignoreTimestampsOn' => 5]);
+], 'HasTimestamps', ['ignoreTimestampsOn' => $answersEmptyListEarly ? 6 : 5]);
 
 // --- BroadcastsEvents: the broadcast gate reads the coroutine's window ----------------------
 
