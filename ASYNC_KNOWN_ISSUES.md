@@ -347,9 +347,43 @@ visibly; where none is named, nothing will notice the change but a reader.
      `DB::connection($name)` at each use, or register the connection in `config/database.php` or at boot.
      Laravel's own cache store, queue, batch repository and password broker follow the request by themselves.
      A coroutine in a scope of its own (`new Async\Scope`) is not the request either.
+   - **An application's own subclass of `DatabaseStore` or `DatabaseQueue`** behind `Cache::extend()` or
+     `Queue::addConnector()` does not. The manager keeps the object for the worker, so the first request to use
+     it decides its connection, and if that one is a tenant's, every other request gets the exception. `scoped()`
+     does not help, because the manager holds the object. Either configure the store or queue with a connection
+     no request switches, or let the subclass ask for its connection at each use:
+
+     ```php
+     class TenantStore extends \Illuminate\Cache\DatabaseStore
+     {
+         protected $connection { get => DB::connection('tenant'); set {} }   // ::$lockConnection too, if you set it
+     }
+
+     class TenantQueue extends \Illuminate\Queue\DatabaseQueue
+     {
+         protected $database { get => DB::connection('tenant'); set {} }
+     }
+     ```
    - **An object taken before the switch stays on the worker's database.** In Laravel it reconnects to the new
      settings, because one object serves the name; here other requests use it. Ask for the connection by name
      after the switch.
+   - **`DB::disconnect()` does not switch.** After `config()` changed the settings of a name the request has already
+     used, Laravel reads them again on the next query once the link is dropped; here the connection comes back from
+     the settings it was made with, so it stays on the previous database. `$connection->reconnect()` on the object
+     does the same. Use `DB::purge($name)` or `DB::reconnect($name)`, which read the settings again.
+
+21. **A service with no connection configured belongs to the default connection of its first use.** The `database`
+   cache store, queue, batch repository and password tokens with `'connection' => null` stay on the default connection of boot when a
+   provider used them there, and follow the default of each request when none did. Laravel has the same rule per
+   process. Name the connection in the configuration when it matters, a central queue above all.
+
+22. **spatie/laravel-multitenancy: two parts still mix tenants.** Its database switch is a request's own (issue 20).
+   - `PrefixCacheTask` sets the tenant's prefix on the cache store itself with `setPrefix()`, and the store is one
+     for the worker: overlapping requests read and write under each other's prefix. Put the tenant into the key,
+     or give each tenant's cache a database of its own instead of a prefix.
+   - Its queue listeners keep the tenant that was current before a job in a static stack. Jobs run inside requests,
+     by `dispatchSync()` or the `sync` connection, push and pop it together, and a request can go on with another
+     request's tenant. Send the jobs to a queue worker.
 
 ---
 
