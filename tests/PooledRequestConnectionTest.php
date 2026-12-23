@@ -11,7 +11,7 @@ use function Async\delay;
 use function Async\spawn;
 
 /**
- * The connections a request registers itself, against a real MySQL or MariaDB: a query suspends there,
+ * The connections a request or a provider registers itself, against a real MySQL or MariaDB: a query suspends there,
  * so coroutines that shared one link would read each other's answers or wait for ever.
  *
  * Needs a server: the variables of {@see PooledLostConnectionTest}. Skipped without them.
@@ -111,5 +111,27 @@ class PooledRequestConnectionTest extends AsyncTestCase
         });
 
         $this->assertSame(['+03:00', '+03:00', true, '+03:00'], $result);
+    }
+
+    /** @return array<string, array{callable(self): Connection}> */
+    public static function bootConnections(): array
+    {
+        return [
+            'build()' => [fn (self $test) => $test->db->build(['name' => 'reports'] + self::mysql())],
+            'connectUsing()' => [fn (self $test) => $test->db->connectUsing('reports', self::mysql())],
+        ];
+    }
+
+    #[DataProvider('bootConnections')]
+    public function test_requests_query_a_connection_registered_at_boot_at_once(callable $register): void
+    {
+        $this->startWorker(atBoot: fn () => $register($this));
+
+        $request = fn (int $number) => fn () => self::ask($this->db->connection('reports'), $number);
+
+        $this->assertSame(
+            [[1, 1, 1], [2, 2, 2], [3, 3, 3], [4, 4, 4]],
+            $this->requests([$request(1), $request(2), $request(3), $request(4)]),
+        );
     }
 }

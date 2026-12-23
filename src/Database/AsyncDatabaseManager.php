@@ -3,6 +3,7 @@
 namespace Spawn\Laravel\Database;
 
 use Async\Context;
+use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\DatabaseManager;
@@ -29,7 +30,8 @@ use function Illuminate\Support\enum_value;
  * decision, so the next use reads the settings again, and leaves the worker's connection to the others.
  *
  * DB::connectUsing(), build(), extend() and forgetExtension() inside a request are that request's too: every
- * coroutine of it sees them, and to any other request the name means the configured connection, or none.
+ * coroutine of it sees them, and to any other request the name means the configured connection, or none. Called
+ * at boot they are the worker's, and start-up puts those connections behind the pool: see poolRegistered().
  *
  * A connection of a request's own:
  * - is kept in the request's context and closed with it, once its last coroutine has ended;
@@ -51,6 +53,9 @@ class AsyncDatabaseManager extends DatabaseManager
     /** @var array<string, array<string, mixed>> by name, what connectUsing() and build() were given outside a request */
     private array $registered = [];
 
+    /** Whether start-up has reached the connections: from then on a registered one is made again from its settings. */
+    private bool $started = false;
+
     /** @var WeakMap<Connection, OwnConnection> what each request's own connection was made from */
     private WeakMap $own;
 
@@ -61,6 +66,57 @@ class AsyncDatabaseManager extends DatabaseManager
         $this->requestKey = new \stdClass();
         $this->own = new WeakMap();
         $this->reconnector = $this->restore(...);
+    }
+
+    /**
+     * Take over what providers registered on Laravel's manager before this one replaced it.
+     */
+    public function adopt(DatabaseManager $stock): static
+    {
+        $this->extensions = $stock->extensions;
+        $this->dynamicConnectionConfigurations = $stock->dynamicConnectionConfigurations;
+
+        foreach ($stock->connections as $name => $connection) {
+            $this->connections[$name] = $connection->setReconnector($this->reconnector);
+
+            if (isset($this->dynamicConnectionConfigurations[$name])) {
+                $this->registered[$name] = $this->dynamicConnectionConfigurations[$name];
+            } elseif ($this->inConfig($name) === null) {
+                // One of connectUsing(): the connection alone still has its settings.
+                $this->registered[$name] = $connection->getConfig();
+            }
+        }
+
+        return $this;
+    }
+
+    /**
+     * Put the connections boot registered with connectUsing() and build() behind the pool, as start-up does with
+     * the configured ones: each is closed, and the first use makes it again from the settings it was registered
+     * with. One the pool cannot take stays as boot left it, on a single link.
+     *
+     * @param  Closure(array<string, mixed>): array<string, mixed>  $pooled  the settings with the pool's options
+     * @return array<string, bool>  by name, every connection boot registered, and whether it is behind the pool now
+     */
+    public function poolRegistered(Closure $pooled): array
+    {
+        $result = [];
+        $this->started = true;
+
+        foreach ($this->dynamicConnectionConfigurations as $name => $settings) {
+            if (PoolAttributes::canTake($settings)) {
+                $this->dynamicConnectionConfigurations[$name] = $pooled($settings);
+            }
+        }
+
+        foreach ($this->registered as $name => $settings) {
+            if ($result[$name] = PoolAttributes::canTake($settings)) {
+                parent::purge($name);
+                $this->registered[$name] = $pooled($settings);
+            }
+        }
+
+        return $result;
     }
 
     public function connection($name = null)
@@ -371,6 +427,11 @@ class AsyncDatabaseManager extends DatabaseManager
         return $resolver ?: null;
     }
 
+    protected function configuration($name)
+    {
+        return $this->registeredSettings($name) ?? parent::configuration($name);
+    }
+
     /** What the current request keeps, or null outside one and under a configuration that is not per request. */
     private function request(): ?RequestConnections
     {
@@ -393,6 +454,19 @@ class AsyncDatabaseManager extends DatabaseManager
     private function context(): ?Context
     {
         return $this->app instanceof AsyncApplication ? $this->app->servedRequest() : null;
+    }
+
+    /**
+     * What connectUsing() or build() were given for the name, in a worker. Elsewhere, as in Laravel, a connection of
+     * connectUsing() cannot be made again.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function registeredSettings(string $name): ?array
+    {
+        $isWorker = $this->started || ($this->app instanceof AsyncApplication && $this->app->isAsyncModeEnabled());
+
+        return $isWorker ? $this->registered[$name] ?? null : null;
     }
 
     /** Whether the worker's connection is what this request would get from Laravel: it changed nothing about it. */
@@ -453,7 +527,8 @@ class AsyncDatabaseManager extends DatabaseManager
     {
         $database = $this->parseConnectionName($name)[0];
 
-        return $this->dynamicConnectionConfigurations[$database]
+        return $this->registeredSettings($database)
+            ?? $this->dynamicConnectionConfigurations[$database]
             ?? $this->inConfig($name)
             ?? throw $this->notConfigured($name);
     }

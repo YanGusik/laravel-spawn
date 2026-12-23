@@ -3,6 +3,7 @@
 namespace Spawn\Laravel\Foundation;
 
 use Illuminate\Contracts\Foundation\Application;
+use Spawn\Laravel\Database\AsyncDatabaseManager;
 use Spawn\Laravel\Database\Eloquent\EloquentOverrides;
 use Spawn\Laravel\Database\PoolAttributes;
 use Spawn\Laravel\Database\PoolInitSql;
@@ -193,14 +194,6 @@ final class WorkerBootstrap
     }
 
     /**
-     * Put every database connection behind the PDO pool.
-     *
-     * Runs before any connection is established, and purges the ones bootstrap opened:
-     * a connection created before the options were set is not pooled, and it would go on
-     * being handed to coroutine after coroutine. The query duration handlers boot registered
-     * on a purged connection move to the one that replaces it.
-     */
-    /**
      * Register the provider of every deferred service the application has not filled itself.
      *
      * Laravel loads a deferred provider only for a service with no instance yet, so an instance()
@@ -219,6 +212,17 @@ final class WorkerBootstrap
         $app->loadDeferredProviders();
     }
 
+    /**
+     * Put every database connection behind the PDO pool.
+     *
+     * Runs before any connection is established, and purges the ones bootstrap opened:
+     * a connection created before the options were set is not pooled, and it would go on
+     * being handed to coroutine after coroutine. The query duration handlers boot registered
+     * on a purged connection move to the one that replaces it.
+     *
+     * The connections of DB::connectUsing() and DB::build() stand in no configuration, so the manager keeps
+     * their settings; an application's own manager keeps none, and those connections are gone with the purge.
+     */
     private static function configureDatabasePool(Application $app, bool $poolMemoryDatabases = true): void
     {
         $config = $app->make('config');
@@ -229,6 +233,10 @@ final class WorkerBootstrap
         }
 
         $poolOptions = PoolAttributes::forPool($pool);
+        $pooled = static fn (array $connection): array => PoolAttributes::addTo(
+            $connection,
+            $poolOptions + self::initSqlOption($app, $connection),
+        );
         $unpooled = [];
 
         foreach ($config->get('database.connections', []) as $name => $connection) {
@@ -246,10 +254,7 @@ final class WorkerBootstrap
                     ."coroutines is 'file:<name>?mode=memory&cache=shared'");
             }
 
-            $config->set("database.connections.{$name}", PoolAttributes::addTo(
-                $connection,
-                $poolOptions + self::initSqlOption($app, $connection)
-            ));
+            $config->set("database.connections.{$name}", $pooled($connection));
         }
 
         if (! $app->bound('db')) {
@@ -257,14 +262,24 @@ final class WorkerBootstrap
         }
 
         $db = $app->make('db');
-        $purged = array_diff_key($db->getConnections(), $unpooled);
+        $opened = array_diff_key($db->getConnections(), $unpooled);
+        $registered = $db instanceof AsyncDatabaseManager ? $db->poolRegistered($pooled) : [];
 
         // By name: purge() without one reaches the default connection alone.
-        foreach (array_keys($purged) as $name) {
+        foreach (array_keys(array_diff_key($opened, $registered)) as $name) {
             $db->purge($name);
         }
 
-        foreach ($purged as $name => $connection) {
+        foreach ($opened as $name => $connection) {
+            if (($registered[$name] ?? true) === false) {
+                if ($poolMemoryDatabases) {
+                    error_log("[async] connection '{$name}', registered at boot, cannot be pooled: every request of "
+                        .'the worker shares its one link');
+                }
+
+                continue;
+            }
+
             if (method_exists($connection, 'inheritQueryDurationHandlers') && $connection->hasQueryDurationHandlers()) {
                 $db->connection($name)->inheritQueryDurationHandlers($connection);
             }

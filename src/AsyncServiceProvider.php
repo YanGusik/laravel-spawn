@@ -409,9 +409,16 @@ class AsyncServiceProvider extends ServiceProvider
 
         // A manager of the application's own stays.
         if ($this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
-            $this->app->extend('db', fn ($db, $app) => $db::class === \Illuminate\Database\DatabaseManager::class
-                ? new \Spawn\Laravel\Database\AsyncDatabaseManager($app, $app['db.factory'])
-                : $db);
+            $this->app->extend('db', static function ($db, $app) {
+                if ($db::class !== \Illuminate\Database\DatabaseManager::class) {
+                    return $db;
+                }
+
+                // A provider before this one may have used the facade, which would go on answering with $db.
+                \Spawn\Laravel\Foundation\FacadeCache::forget('db');
+
+                return (new \Spawn\Laravel\Database\AsyncDatabaseManager($app, $app['db.factory']))->adopt($db);
+            });
         }
     }
 
