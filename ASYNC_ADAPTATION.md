@@ -184,13 +184,15 @@ $price = Number::format(1234.5);  // Other request may change locale before this
 $price = Number::format(1234.5, locale: 'de');
 
 // ❌ Number::withLocale() / withCurrency() around I/O — sets the same static for the length of the callback
-Number::withLocale('de', fn () => Number::format($order->load('lines')->total));  // Any request may format in German meanwhile
+Number::withLocale('de', fn () => Number::format($order->load('lines')->total));  // Any request may format in German meanwhile,
+// and when two such callbacks overlap, the one that ends last puts the other's locale back, and it stays for the worker's life
 // ✅ Load first, then format with the locale as a parameter
 $total = $order->load('lines')->total;
 $price = Number::format($total, locale: 'de');
 
 // ❌ Carbon::setTestNow(), Carbon::withTestNow(), travelTo() while serving — the clock of the whole process
-Carbon::withTestNow($day, fn () => $report->build());  // Every request reads that date until the callback returns
+Carbon::withTestNow($day, fn () => $report->build());  // Every request reads that date meanwhile, and when two callbacks
+// overlap, the one that ends last puts the other's date back: the worker's clock stands still until it is restarted
 // ✅ Pass the date
 $report->build($day);
 

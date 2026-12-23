@@ -385,6 +385,12 @@ visibly; where none is named, nothing will notice the change but a reader.
      by `dispatchSync()` or the `sync` connection, push and pop it together, and a request can go on with another
      request's tenant. Send the jobs to a queue worker.
 
+23. **The `failover` cache store and queue swallow the cancellation of a request.** Laravel's `FailoverStore` and
+   `FailoverQueue` catch every `Throwable` and try the next store or connection. A client that hangs up cancels its
+   request where it waits; when that is inside a failover store, the cancellation counts as a failure of the store,
+   and the request runs on to its end with the answer of the next one. Work that must not go on after an abort
+   does not belong behind a failover store.
+
 ---
 
 ## 3. Container contract gaps in `tryResolveScoped()`
