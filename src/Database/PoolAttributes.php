@@ -2,6 +2,8 @@
 
 namespace Spawn\Laravel\Database;
 
+use Illuminate\Support\ConfigurationUrlParser;
+use PDO;
 use RuntimeException;
 
 /**
@@ -14,6 +16,9 @@ use RuntimeException;
  */
 final class PoolAttributes
 {
+    /** The drivers of Laravel whose PDO driver has a pool. */
+    private const POOLED_DRIVERS = ['mysql', 'mariadb', 'pgsql', 'sqlite'];
+
     /**
      * The options a pooled connection is configured with.
      *
@@ -72,6 +77,36 @@ final class PoolAttributes
         }
 
         return $connection;
+    }
+
+    /**
+     * Whether the pool takes a connection with these settings. One it does not take fails on its first query with
+     * the pool's options and works without them, on a single link.
+     *
+     * @param  array<string, mixed>  $connection
+     */
+    public static function canTake(array $connection): bool
+    {
+        $connection = (new ConfigurationUrlParser())->parseConfiguration($connection);
+
+        return in_array($connection['driver'] ?? null, self::POOLED_DRIVERS, true)
+            && ! self::isPrivateMemory($connection)
+            && empty($connection['options'][PDO::ATTR_PERSISTENT]);
+    }
+
+    /**
+     * Whether this is an in-memory SQLite database only the link that opened it can see.
+     *
+     * @param  array<string, mixed>  $connection
+     */
+    public static function isPrivateMemory(array $connection): bool
+    {
+        $connection = (new ConfigurationUrlParser())->parseConfiguration($connection);
+        $database = (string) ($connection['database'] ?? '');
+
+        return ($connection['driver'] ?? null) === 'sqlite'
+            && ($database === '' || str_contains($database, ':memory:') || str_contains($database, 'mode=memory'))
+            && ! str_contains($database, 'cache=shared');
     }
 
     private static function attribute(string $name): int

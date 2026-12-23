@@ -45,6 +45,7 @@ use function Async\coroutine_context;
  */
 trait CoroutineTransactions
 {
+    use AnswersItsOwner;
     use PerRequestConnectionState;
 
     /** What a pooled PDO says when it has no link for the coroutine and cannot open one. */
@@ -329,6 +330,9 @@ trait CoroutineTransactions
      */
     public function reconnectIfMissingConnection()
     {
+        // Every query comes here first, outside the block that turns an exception into a QueryException.
+        $this->refuseOthers();
+
         if ($this->isAsyncMode() && $this->coroutineState()->pinned !== null) {
             return;
         }
@@ -531,6 +535,8 @@ trait CoroutineTransactions
             return parent::getReadPdo();
         }
 
+        $this->refuseOthers();
+
         if ($this->transactionLevel() > 0 || $this->readsFromWritePdo()) {
             return $this->getPdo();
         }
@@ -551,6 +557,8 @@ trait CoroutineTransactions
             return parent::getPdo();
         }
 
+        $this->refuseOthers();
+
         $state = $this->coroutineState();
         $state->latestPdoType = 'write';
 
@@ -563,6 +571,8 @@ trait CoroutineTransactions
         if (! $this->isAsyncMode()) {
             return parent::getDirectPdo();
         }
+
+        $this->refuseOthers();
 
         $this->coroutineState()->latestPdoType = 'direct';
 
