@@ -3,6 +3,7 @@
 namespace Spawn\Laravel\Queue;
 
 use Illuminate\Queue\DatabaseQueue;
+use Spawn\Laravel\Database\HasServiceConnections;
 use Spawn\Laravel\Database\ServiceConnections;
 use Spawn\Laravel\Foundation\AsyncApplication;
 
@@ -12,8 +13,7 @@ use Spawn\Laravel\Foundation\AsyncApplication;
  */
 final class AsyncDatabaseQueue extends DatabaseQueue
 {
-    /** Null while the parent's constructor assigns the connection, which this holds already. */
-    private ?ServiceConnections $connections = null;
+    use HasServiceConnections;
 
     protected $database {
         get => $this->connections->get('jobs');

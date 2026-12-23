@@ -3,6 +3,7 @@
 namespace Spawn\Laravel\Cache;
 
 use Illuminate\Cache\DatabaseStore;
+use Spawn\Laravel\Database\HasServiceConnections;
 use Spawn\Laravel\Database\ServiceConnections;
 use Spawn\Laravel\Foundation\AsyncApplication;
 
@@ -12,8 +13,7 @@ use Spawn\Laravel\Foundation\AsyncApplication;
  */
 final class AsyncDatabaseStore extends DatabaseStore
 {
-    /** Null while the parent's constructor assigns the connections, which this holds already. */
-    private ?ServiceConnections $connections = null;
+    use HasServiceConnections;
 
     protected $connection {
         get => $this->connections->get('data');

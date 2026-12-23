@@ -3,6 +3,7 @@
 namespace Spawn\Laravel\Bus;
 
 use Illuminate\Bus\DatabaseBatchRepository;
+use Spawn\Laravel\Database\HasServiceConnections;
 use Spawn\Laravel\Database\ServiceConnections;
 use Spawn\Laravel\Foundation\AsyncApplication;
 
@@ -12,8 +13,7 @@ use Spawn\Laravel\Foundation\AsyncApplication;
  */
 final class AsyncDatabaseBatchRepository extends DatabaseBatchRepository
 {
-    /** Null while the parent's constructor assigns the connection, which this holds already. */
-    private ?ServiceConnections $connections = null;
+    use HasServiceConnections;
 
     protected $connection {
         get => $this->connections->get('batches');
