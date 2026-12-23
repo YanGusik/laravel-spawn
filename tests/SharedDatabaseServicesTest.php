@@ -13,6 +13,7 @@ use Illuminate\Contracts\Auth\CanResetPassword;
 use Illuminate\Database\Connection;
 use Illuminate\Queue\Connectors\DatabaseConnector;
 use Illuminate\Queue\DatabaseQueue;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\ServiceProvider;
 use PDO;
@@ -296,6 +297,7 @@ class SharedDatabaseServicesTest extends AsyncTestCase
             'cache lock' => fn (self $test) => $test->app->make('cache')->store(),
             'queue' => fn (self $test) => $test->app->make('queue')->connection(),
             'batches' => fn (self $test) => $test->app->make(BatchRepository::class),
+            'password tokens' => fn () => Password::broker(),
         ];
 
         $services = self::services();
@@ -518,6 +520,47 @@ class SharedDatabaseServicesTest extends AsyncTestCase
         }
     }
 
+    /** What the managers keep for the worker is refused when it keeps a request's connection. */
+    public function test_the_applications_own_store_and_queue_refuse_the_tenant_after_the_first(): void
+    {
+        $this->startWorker(late: [OwnDatabaseServicesProvider::class]);
+
+        foreach (['cache', 'queue'] as $service) {
+            [$table, $write] = self::services()[$service];
+            $switched = fn (string $tenant) => fn () => [$this->switchTo($tenant), $write($this, $tenant)];
+            $this->request($switched('a'));
+
+            try {
+                $this->request($switched('b'));
+                $this->fail("$service of tenant b was accepted");
+            } catch (\Spawn\Laravel\Database\ForeignConnectionException) {
+                $this->assertSame(['central' => 0, 'a' => 1, 'b' => 0, 'c' => 0], $this->rows($table));
+            }
+        }
+    }
+
+    /** The remedy of known issue 20. */
+    public function test_an_own_store_and_queue_that_ask_for_their_connection_follow_the_tenant(): void
+    {
+        $this->startWorker(late: [FollowingServicesProvider::class]);
+
+        foreach (['cache', 'cache lock', 'queue'] as $service) {
+            [$table, $write] = self::services()[$service];
+
+            foreach (['a', 'b', null] as $tenant) {
+                $this->request(function () use ($tenant, $write) {
+                    if ($tenant !== null) {
+                        $this->switchTo($tenant);
+                    }
+
+                    $write($this, $tenant ?? 'central');
+                });
+            }
+
+            $this->assertSame(['central' => 1, 'a' => 1, 'b' => 1, 'c' => 0], $this->rows($table), $service);
+        }
+    }
+
     public function test_a_cache_manager_of_the_applications_own_keeps_its_driver(): void
     {
         $this->startWorker(late: [OwnCacheManagerProvider::class]);
@@ -544,6 +587,41 @@ class OwnStore extends DatabaseStore
 
 class OwnQueue extends DatabaseQueue
 {
+}
+
+class FollowingStore extends DatabaseStore
+{
+    protected $connection {
+        get => DB::connection('tenant');
+        set {
+        }
+    }
+}
+
+class FollowingQueue extends DatabaseQueue
+{
+    protected $database {
+        get => DB::connection('tenant');
+        set {
+        }
+    }
+}
+
+class FollowingServicesProvider extends ServiceProvider
+{
+    public function boot(): void
+    {
+        $this->app->make('cache')->extend('database', fn ($app, array $config) => $app->make('cache')->repository(
+            new FollowingStore($app->make('db')->connection(), $config['table']),
+            $config,
+        ));
+        $this->app->make('queue')->addConnector('database', fn () => new class($this->app->make('db')) extends DatabaseConnector {
+            public function connect(array $config)
+            {
+                return new FollowingQueue($this->connections->connection(), $config['table'], $config['queue']);
+            }
+        });
+    }
 }
 
 class OwnBatchRepository extends DatabaseBatchRepository

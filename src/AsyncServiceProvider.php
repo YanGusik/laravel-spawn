@@ -378,15 +378,27 @@ class AsyncServiceProvider extends ServiceProvider
 
     /**
      * One password broker manager per request, from whatever binding there is. A broker keeps the connection of its
-     * tokens and the user provider of the request's auth manager.
+     * tokens and the user provider of the request's auth manager. A manager of the application's own stays.
      */
     private function registerPasswordAdapter(): void
     {
-        if ($this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
-            $this->app->perRequest('auth.password');
-            // It reads its configuration from the repository: an object boot resolved has nothing to hand on.
-            $this->app->scopedSeeder('auth.password', static function (): void {});
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            return;
         }
+
+        $this->app->perRequest('auth.password');
+
+        $this->app->extend('auth.password', static fn ($manager, $app) =>
+            $manager::class === \Illuminate\Auth\Passwords\PasswordBrokerManager::class
+                ? new \Spawn\Laravel\Auth\AsyncPasswordBrokerManager($app)
+                : $manager);
+
+        $this->app->scopedSeeder('auth.password', static function (object $manager, object $boot): void {
+            if ($manager instanceof \Spawn\Laravel\Auth\AsyncPasswordBrokerManager
+                && $boot instanceof \Spawn\Laravel\Auth\AsyncPasswordBrokerManager) {
+                $manager->adopt($boot);
+            }
+        });
     }
 
     private function registerSocialiteAdapter(): void
