@@ -18,7 +18,38 @@ class AsyncDispatcher extends Dispatcher
 {
     private const CTX_KEY = 'events.defer';
 
+    /** What a dispatcher keeps, all but the container: see adopt(). */
+    private const STATE = [
+        'listeners', 'wildcards', 'wildcardsCache',
+        'queueResolver', 'transactionManagerResolver',
+        'deferredEvents', 'deferringEvents', 'eventsToDefer',
+    ];
+
     private bool $async = false;
+
+    /**
+     * Stand in for a dispatcher that is already in use: both keep one set of listeners and resolvers from now on.
+     * The console kernel and whatever else took $replaced in its constructor dispatches to the listeners added
+     * here, and a listener added there is heard here, each once.
+     */
+    public function adopt(Dispatcher $replaced): static
+    {
+        foreach (self::STATE as $property) {
+            $this->{$property} = &$replaced->{$property};
+        }
+
+        return $this;
+    }
+
+    /** A clone's listeners are its own, as a clone of Laravel's dispatcher has them. */
+    public function __clone()
+    {
+        foreach (self::STATE as $property) {
+            $value = $this->{$property};
+            unset($this->{$property});
+            $this->{$property} = $value;
+        }
+    }
 
     public function bootCompleted(): void
     {
@@ -67,6 +98,12 @@ class AsyncDispatcher extends Dispatcher
         }
 
         return parent::dispatch($event, $payload, $halt);
+    }
+
+    /** Laravel's own state may be shared with the dispatcher this one replaced, and a request must not defer another's. */
+    protected function shouldDeferEvent(string $event)
+    {
+        return ! $this->async && parent::shouldDeferEvent($event);
     }
 
     private function shouldDeferForContext($event): bool

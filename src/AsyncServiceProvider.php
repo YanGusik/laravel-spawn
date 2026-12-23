@@ -414,13 +414,17 @@ class AsyncServiceProvider extends ServiceProvider
 
     private function registerEventDispatcherAdapter(): void
     {
-        $this->app->singleton('events', function ($app) {
-            // The resolvers Laravel's own EventServiceProvider sets: queued listeners and after-commit events ask them.
-            return (new \Spawn\Laravel\Events\AsyncDispatcher($app))
-                ->setQueueResolver(fn () => $app->make(\Illuminate\Contracts\Queue\Factory::class))
-                ->setTransactionManagerResolver(
-                    fn () => $app->bound('db.transactions') ? $app->make('db.transactions') : null,
-                );
+        // The dispatcher is in use long before this provider: Laravel's own providers and any registered earlier listen
+        // on it, and the console kernel keeps it. An extender rather than a new binding, so that the callbacks of
+        // resolving('events') do not run for it a second time.
+        $this->app->extend('events', static function ($events, $app) {
+            if ($events instanceof \Spawn\Laravel\Events\AsyncDispatcher || ! $events instanceof \Illuminate\Events\Dispatcher) {
+                return $events;
+            }
+
+            \Spawn\Laravel\Foundation\FacadeCache::forget('events');
+
+            return (new \Spawn\Laravel\Events\AsyncDispatcher($app))->adopt($events);
         });
 
         // DatabaseServiceProvider::boot() calls Model::setEventDispatcher($app['events'])
