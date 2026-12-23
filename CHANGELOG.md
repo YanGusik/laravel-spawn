@@ -23,6 +23,7 @@
 - Under `async:dev` all requests shared one set of tenant connections
 - A connection a provider registers at boot with `DB::connectUsing()` was "not configured" in every request, and one of `DB::build()` was a single link for all of them. Both are the worker's and go behind the pool
 - What a provider registered before this package's did in its `register()` on the database manager, such as `DB::extend()`, was lost: "Unsupported driver"
+- The `database` cache store with its locks, the `database` queue, job batches and password reset tokens stayed on the connection of the first request that used them, so later tenants wrote to and read from its database. They use the connection their name stands for in the current request
 - On SQLite behind the database pool `insertGetId()` returned false and a created model got id 0, outside a transaction. The connection reads the id with the insert, and `DB::connection()->getLastInsertId()` answers it, as on MySQL
 - An object built with `makeWith()` parameters or a contextual binding could get those of another request when a constructor or a factory suspended: the container kept both in one stack for the worker. Each coroutine has its own
 - On Laravel 13.49.0 four of the five groups of Eloquent copies were refused, so `withoutEvents()`, `withoutTimestamps()` and the relation window crossed requests again. The five files that release moved have their copies. `EloquentOverrides::status()` names the moved file where it said the class was already loaded

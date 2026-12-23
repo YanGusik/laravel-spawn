@@ -339,9 +339,17 @@ visibly; where none is named, nothing will notice the change but a reader.
    connection's settings and `DB::purge()` inside a request give the request a connection made from them
    (`AsyncDatabaseManager`), opened on first use and closed at its end, as under php-fpm; it does not come from
    the worker's pool. With few tenants a connection name per tenant in `config/database.php` keeps a pool for
-   each. A service the worker shares and a request builds first, such as the `database` cache store, takes the
-   connection it finds into a property: built after the switch, it stays on that tenant's database, so give it
-   a connection name of its own. `DB::build()` and `DB::connectUsing()` still register worker-wide, by name.
+   each. `DB::build()`, `DB::connectUsing()` and `DB::extend()` inside a request are that request's in the same
+   way; called in a provider's `boot()` they are the worker's, and their connections go behind the pool.
+   - **The connection answers its own request only.** A singleton first built inside a request that keeps such a
+     connection in a property gets a `ForeignConnectionException` in the next one, and one that asks for the name
+     `DB::connectUsing()` gave gets "not configured". Register that service with `scoped()`, have it ask
+     `DB::connection($name)` at each use, or register the connection in `config/database.php` or at boot.
+     Laravel's own cache store, queue, batch repository and password broker follow the request by themselves.
+     A coroutine in a scope of its own (`new Async\Scope`) is not the request either.
+   - **An object taken before the switch stays on the worker's database.** In Laravel it reconnects to the new
+     settings, because one object serves the name; here other requests use it. Ask for the connection by name
+     after the switch.
 
 ---
 

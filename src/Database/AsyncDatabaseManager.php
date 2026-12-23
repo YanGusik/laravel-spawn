@@ -38,7 +38,7 @@ use function Illuminate\Support\enum_value;
  * - opens links of its own, as under php-fpm, from a pool that starts empty;
  * - comes back after a lost link from the settings it was made with;
  * - answers that request alone, and throws a ForeignConnectionException anywhere else. A service shared by the
- *   worker must not keep one.
+ *   worker must not keep one; Laravel's own that do ask by name instead: see ServiceConnections.
  *
  * Outside a request everything is Laravel's.
  */

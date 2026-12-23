@@ -316,6 +316,15 @@ class AsyncApplication extends Application
     }
 
     /**
+     * Declare a service per-request and leave its binding as it is, as async.scoped_services does: in async mode
+     * each request builds its own from that binding, and outside it nothing changes.
+     */
+    public function perRequest(string $abstract): void
+    {
+        $this->markPerRequest($abstract);
+    }
+
+    /**
      * Record the extender even when the service has already been resolved.
      *
      * The container skips that for a resolved service, and for a shared one it is

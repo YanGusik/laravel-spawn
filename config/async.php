@@ -75,7 +75,8 @@ return [
     | configured connections, and TrueAsync's built-in pool gives each one a
     | physical connection of its own, reused instead of opened per request.
     | A request that rewrites a connection's settings with config() and calls
-    | DB::purge() gets that connection to itself, closed when it ends.
+    | DB::purge(), or makes one with DB::build() or DB::connectUsing(), has that
+    | connection to itself, closed when it ends. At boot those two are for all.
     |
     */
 

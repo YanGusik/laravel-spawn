@@ -27,6 +27,9 @@ In async mode, multiple HTTP requests execute concurrently inside a single PHP w
 | **View namespaces** | [`AsyncViewFinder`](src/View/AsyncViewFinder.php) | `View::replaceNamespace()`, which a markdown mail and an error page call to render, per coroutine and per request. `View::addNamespace()` stays worker-wide |
 | **Routing** | [`AsyncRouter`](src/Routing/AsyncRouter.php) | Current route and request; `respondWithRoute()` runs a copy of the named route for the request being served |
 | **Database** | [`CoroutineTransactions`](src/Database/CoroutineTransactions.php) | Transaction depth counter |
+| **Database connections** | [`AsyncDatabaseManager`](src/Database/AsyncDatabaseManager.php) | A connection whose settings the request changed, and what it registers with `DB::connectUsing()`, `DB::build()` and `DB::extend()`. Registered at boot, they are the worker's and pooled |
+| **Database cache store, queue and job batches** | [`ServiceConnections`](src/Database/ServiceConnections.php) in [`AsyncDatabaseStore`](src/Cache/AsyncDatabaseStore.php), [`AsyncDatabaseQueue`](src/Queue/AsyncDatabaseQueue.php), [`AsyncDatabaseBatchRepository`](src/Bus/AsyncDatabaseBatchRepository.php) — one object each | The connection behind them: what its name stands for in the request |
+| **Password broker** | per request (in `AsyncServiceProvider`) | The connection of its tokens, and the request's user provider |
 | **Translation** | [`AsyncTranslator`](src/Translation/AsyncTranslator.php) | Active locale and fallback (shared `$loaded` cache); the switch that turns `handleMissingKeysUsing()` off inside `has()` and the callback, per coroutine |
 | **Carbon** | [`AsyncCarbonTranslator`](src/Translation/AsyncCarbonTranslator.php) as Carbon's default translator | The locale of dates and intervals, which `App::setLocale()` sets through Carbon's own service provider. `Carbon::setTestNow()` and the rest of Carbon's settings stay process-wide |
 | **Notifications** | [`AsyncChannelManager`](src/Notifications/AsyncChannelManager.php) | `Notification::locale()`, per request until a send uses it, and the locale of a send in progress. The channels stay worker-wide |
@@ -68,7 +71,7 @@ and stay one per worker.
 Nothing in these keeps state a request writes, so one worker serving many requests changes
 nothing about them:
 
-Queue, Validation, Filesystem, Encryption, Hashing, Pagination, Sanctum,
+Queue except its `database` driver, Validation, Filesystem, Encryption, Hashing, Pagination, Sanctum,
 Passport, Scout, Cashier, Horizon.
 
 ## Shared per worker — one object, and no per-request reset
@@ -150,10 +153,10 @@ Inertia::share('auth', fn() => ['user' => auth()->user()]);  // ✅
 // config()->set() in middleware — AsyncConfig handles this
 config(['app.locale' => 'ru']);  // ✅
 
-// Queue dispatch — stateless
+// Queue dispatch — stateless; the database driver follows the request's connection
 dispatch(new ProcessOrder($order));  // ✅
 
-// Cache operations — stateless backends
+// Cache operations — stateless backends; the database store follows the request's connection
 Cache::put('key', 'value', 60);  // ✅
 Cache::get('key');                // ✅
 ```

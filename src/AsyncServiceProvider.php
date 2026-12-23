@@ -17,6 +17,8 @@ class AsyncServiceProvider extends ServiceProvider
     {
         $this->registerConfigAdapter();
         $this->registerCacheAdapter();
+        $this->registerQueueAdapter();
+        $this->registerPasswordAdapter();
         $this->registerEventDispatcherAdapter();
         $this->registerRouterAdapter();
         $this->registerHttpKernelAdapter();
@@ -284,9 +286,10 @@ class AsyncServiceProvider extends ServiceProvider
     }
 
     /**
-     * Give the array cache driver per-request storage. CacheManager is a singleton and
-     * its array store keeps values in one process-wide array otherwise. An application's
-     * own array driver is left as it is.
+     * Give the array cache driver per-request storage, and the database one the connections of the
+     * current request. CacheManager is a singleton: its array store keeps values in one process-wide
+     * array otherwise, and its database store the connections of the request that first used it. An
+     * application's own driver, or its own store class behind a driver, is left as it is.
      */
     private function registerCacheAdapter(): void
     {
@@ -299,25 +302,90 @@ class AsyncServiceProvider extends ServiceProvider
                 return;
             }
 
-            if ((fn (): bool => isset($this->customCreators['array']))->call($manager)) {
-                return;
+            $custom = (fn (): array => $this->customCreators)->call($manager);
+
+            if (! isset($custom['array'])) {
+                $manager->extend('array', function ($app, array $config) {
+                    return $this->repository(
+                        new \Spawn\Laravel\Cache\AsyncArrayStore(
+                            $config['serialize'] ?? false,
+                            $this->getSerializableClasses($config),
+                        ),
+                        $config,
+                    );
+                });
             }
 
-            $manager->extend('array', function ($app, array $config) {
-                return $this->repository(
-                    new \Spawn\Laravel\Cache\AsyncArrayStore(
-                        $config['serialize'] ?? false,
-                        $this->getSerializableClasses($config),
-                    ),
-                    $config,
-                );
-            });
+            if (! isset($custom['database'])) {
+                $manager->extend('database', function ($app, array $config) {
+                    $repository = $this->createDatabaseDriver($config);
+                    $store = $repository->getStore();
+
+                    return $store::class === \Illuminate\Cache\DatabaseStore::class
+                        ? $repository->setStore(\Spawn\Laravel\Cache\AsyncDatabaseStore::from($store, $app, $config))
+                        : $repository;
+                });
+            }
         };
 
         $this->app->afterResolving('cache', $adapt);
 
         if ($this->app->resolved('cache')) {
             $adapt($this->app->make('cache'));
+        }
+    }
+
+    /**
+     * Give the database queue and the repository of job batches, which the worker shares, the connection of the
+     * current request.
+     */
+    private function registerQueueAdapter(): void
+    {
+        if (! $this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            return;
+        }
+
+        $app = $this->app;
+
+        $adapt = static function ($manager) use ($app): void {
+            if (! $manager instanceof \Illuminate\Queue\QueueManager) {
+                return;
+            }
+
+            $connector = (fn (): ?\Closure => $this->connectors['database'] ?? null)->call($manager);
+
+            if ($connector !== null) {
+                $manager->addConnector(
+                    'database',
+                    static fn () => new \Spawn\Laravel\Queue\AsyncDatabaseConnector($connector(), $app),
+                );
+            }
+        };
+
+        $app->afterResolving('queue', $adapt);
+
+        if ($app->resolved('queue')) {
+            $adapt($app->make('queue'));
+        }
+
+        $this->adaptExactly(
+            \Illuminate\Bus\DatabaseBatchRepository::class,
+            \Illuminate\Bus\DatabaseBatchRepository::class,
+            \Spawn\Laravel\Bus\AsyncDatabaseBatchRepository::class,
+            \Spawn\Laravel\Bus\AsyncDatabaseBatchRepository::from(...),
+        );
+    }
+
+    /**
+     * One password broker manager per request, from whatever binding there is. A broker keeps the connection of its
+     * tokens and the user provider of the request's auth manager.
+     */
+    private function registerPasswordAdapter(): void
+    {
+        if ($this->app instanceof \Spawn\Laravel\Foundation\AsyncApplication) {
+            $this->app->perRequest('auth.password');
+            // It reads its configuration from the repository: an object boot resolved has nothing to hand on.
+            $this->app->scopedSeeder('auth.password', static function (): void {});
         }
     }
 

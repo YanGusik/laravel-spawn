@@ -317,6 +317,11 @@ capture pins one request's copy for the life of the worker. The view factory is 
 templates receive it as `$__env`, `Component::$factory` caches it, `MailManager` keeps it.
 It stays shared, and its render state moves into the request instead.
 
+**A database connection a request made is per-request too.** One from a switch of the
+settings with `DB::purge()`, from `DB::connectUsing()` or from `DB::build()` throws a
+`ForeignConnectionException` in any other request. A service that keeps one belongs in
+`scoped()`; one that stays shared asks `DB::connection($name)` at each use.
+
 **Boot-time configuration does not follow on its own.** A provider calling
 `Auth::extend()` or `Session::extend()` configures the boot-time instance, and a fresh
 per-request instance starts without it. Register a seeder to carry it across:
@@ -380,7 +385,8 @@ return [
     | configured connections, and TrueAsync's built-in pool gives each one a
     | physical connection of its own, reused instead of opened per request.
     | A request that rewrites a connection's settings with config() and calls
-    | DB::purge() gets that connection to itself, closed when it ends.
+    | DB::purge(), or makes one with DB::build() or DB::connectUsing(), has that
+    | connection to itself, closed when it ends. At boot those two are for all.
     |
     */
 
